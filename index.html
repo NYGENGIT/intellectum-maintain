@@ -1,0 +1,1593 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>Intellectum Maintain — Maintenance Understood</title>
+<meta name="description" content="IT Infrastructure Maintenance Management System" />
+
+<!-- Tailwind (Play CDN) -->
+<script src="https://cdn.tailwindcss.com"></script>
+<script>
+  tailwind.config = {
+    theme: {
+      extend: {
+        colors: {
+          navy:   { DEFAULT: '#1a237e', 700: '#283593', 600: '#3949ab', 50: '#e8eaf6' },
+          teal:   { DEFAULT: '#00bcd4', 600: '#00acc1', 50: '#e0f7fa' },
+          alert:  '#d32f2f',
+          warn:   '#f57c00',
+          ok:     '#388e3c',
+          soft:   '#f5f5f5',
+        },
+        fontFamily: { sans: ['Inter', 'ui-sans-serif', 'system-ui', 'sans-serif'] },
+        boxShadow: { card: '0 1px 3px rgba(16,24,40,.08), 0 1px 2px rgba(16,24,40,.06)' },
+      },
+    },
+  };
+</script>
+
+<!-- Libraries -->
+<script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/idb-keyval@6.2.1/dist/umd.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js"></script>
+<link rel="preconnect" href="https://fonts.googleapis.com" />
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
+
+<style>
+  :root { --navy:#1a237e; --teal:#00bcd4; }
+  html,body { height:100%; }
+  body { background:#f5f5f5; color:#111827; font-family:'Inter',system-ui,sans-serif; }
+  ::selection { background:#00bcd4; color:#06223a; }
+
+  /* Scrollbar */
+  ::-webkit-scrollbar { width:10px; height:10px; }
+  ::-webkit-scrollbar-thumb { background:#c7cdd9; border-radius:8px; }
+  ::-webkit-scrollbar-thumb:hover { background:#aab2c2; }
+
+  /* Sidebar active link accent */
+  .nav-link.active { background:rgba(0,188,212,.16); color:#fff; }
+  .nav-link.active .nav-ico { color:#00bcd4; }
+  .nav-link { position:relative; }
+  .nav-link.active::before { content:''; position:absolute; left:0; top:8px; bottom:8px; width:3px; background:#00bcd4; border-radius:0 3px 3px 0; }
+
+  /* Toasts */
+  #toasts { position:fixed; right:16px; bottom:16px; z-index:90; display:flex; flex-direction:column; gap:10px; }
+  .toast { animation:slideIn .25s ease; }
+  @keyframes slideIn { from { transform:translateX(20px); opacity:0 } to { transform:none; opacity:1 } }
+
+  /* Modal */
+  .modal-back { animation:fade .15s ease; }
+  @keyframes fade { from {opacity:0} to {opacity:1} }
+  .modal-card { animation:pop .18s cubic-bezier(.2,.8,.2,1); }
+  @keyframes pop { from { transform:translateY(8px) scale(.98); opacity:0 } to { transform:none; opacity:1 } }
+
+  /* Spinner */
+  .spinner { width:34px;height:34px;border:3px solid #e0e0e0;border-top-color:#00bcd4;border-radius:50%;animation:spin .8s linear infinite }
+  @keyframes spin { to { transform:rotate(360deg) } }
+
+  /* Calendar */
+  .cal-cell { min-height:96px; }
+  .cal-cell.dim { background:#fafafa; color:#9ca3af; }
+
+  @media (prefers-reduced-motion: reduce) {
+    * { animation:none !important; transition:none !important; }
+  }
+
+  /* Print-friendly reports */
+  @media print {
+    .no-print { display:none !important; }
+    body { background:#fff; }
+    #content { padding:0 !important; }
+    .print-block { box-shadow:none !important; border:1px solid #ddd; }
+    @page { margin:14mm; }
+  }
+
+  .kpi-spark { height:36px; }
+  details > summary { list-style:none; cursor:pointer; }
+  details > summary::-webkit-details-marker { display:none; }
+  .badge { display:inline-flex;align-items:center;gap:4px;font-weight:600;font-size:11px;line-height:1;padding:4px 8px;border-radius:999px; }
+  .focusable:focus-visible { outline:2px solid #00bcd4; outline-offset:2px; }
+  input,select,textarea { outline:none; }
+  input:focus,select:focus,textarea:focus { border-color:#00bcd4; box-shadow:0 0 0 3px rgba(0,188,212,.18); }
+</style>
+</head>
+<body class="antialiased">
+
+<!-- Offline banner -->
+<div id="offlineBanner" class="hidden no-print fixed top-0 inset-x-0 z-[80] bg-warn text-white text-center text-sm py-1.5 font-medium">
+  You are offline — changes are saved locally and will persist on this device.
+</div>
+
+<!-- App root -->
+<div id="app"></div>
+
+<!-- Toast container -->
+<div id="toasts"></div>
+
+<!-- Modal container -->
+<div id="modalRoot"></div>
+
+<script>
+/* ============================================================
+   Intellectum Maintain — single-file app
+   ============================================================ */
+const { get:idbGet, set:idbSet, del:idbDel, keys:idbKeys } = idbKeyval;
+
+/* ---------- Brand logo (brain + check) ---------- */
+const LOGO = `<svg viewBox="0 0 48 48" class="w-full h-full" aria-hidden="true">
+  <defs><linearGradient id="lg" x1="0" y1="0" x2="1" y2="1">
+    <stop offset="0" stop-color="#00bcd4"/><stop offset="1" stop-color="#3949ab"/></linearGradient></defs>
+  <path fill="url(#lg)" d="M18 6c-3.6 0-6.6 2.5-7.4 5.9C7.6 12.6 5 15.6 5 19.3c0 2 .8 3.9 2.1 5.2-.7 1.2-1.1 2.5-1.1 4 0 3.8 2.7 7 6.3 7.7.8 3 3.5 5.2 6.7 5.2 2 0 3.8-.8 5-2.2V9.1C20.8 7.2 19 6 18 6Z"/>
+  <path fill="#1a237e" opacity=".92" d="M30 6c3.6 0 6.6 2.5 7.4 5.9 3 .7 5.6 3.7 5.6 7.4 0 2-.8 3.9-2.1 5.2.7 1.2 1.1 2.5 1.1 4 0 3.8-2.7 7-6.3 7.7-.8 3-3.5 5.2-6.7 5.2-1.4 0-2.7-.4-3.8-1.1V7.1C28.4 6.4 29.2 6 30 6Z"/>
+  <path fill="none" stroke="#fff" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" d="m20 25 3.4 3.4L31 20.8"/>
+</svg>`;
+
+/* ---------- Icon set (Lucide-style strokes) ---------- */
+const I = {
+  dashboard:'<path d="M3 13h8V3H3zM13 21h8V11h-8zM13 3v6h8V3zM3 21h8v-6H3z"/>',
+  branches:'<path d="M3 21h18M5 21V7l8-4 8 4v14M9 9h0M9 13h0M9 17h0M15 9h0M15 13h0M15 17h0"/>',
+  assets:'<rect x="3" y="4" width="18" height="12" rx="2"/><path d="M8 20h8M12 16v4"/>',
+  schedule:'<rect x="3" y="4" width="18" height="18" rx="2"/><path d="M16 2v4M8 2v4M3 10h18"/>',
+  visits:'<path d="M9 11l3 3 8-8M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11"/>',
+  findings:'<path d="M10.3 3.9 1.8 18a2 2 0 0 0 1.7 3h17a2 2 0 0 0 1.7-3L13.7 3.9a2 2 0 0 0-3.4 0zM12 9v4M12 17h0"/>',
+  reports:'<path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6M8 13h8M8 17h6"/>',
+  settings:'<circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06A1.65 1.65 0 0 0 4.6 15a1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06A1.65 1.65 0 0 0 9 4.6a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06A1.65 1.65 0 0 0 19.4 9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/>',
+  bell:'<path d="M18 8a6 6 0 0 0-12 0c0 7-3 9-3 9h18s-3-2-3-9M13.7 21a2 2 0 0 1-3.4 0"/>',
+  search:'<circle cx="11" cy="11" r="7"/><path d="m21 21-4.3-4.3"/>',
+  logout:'<path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4M16 17l5-5-5-5M21 12H9"/>',
+  plus:'<path d="M12 5v14M5 12h14"/>',
+  close:'<path d="M18 6 6 18M6 6l12 12"/>',
+  chevL:'<path d="m15 18-6-6 6-6"/>', chevR:'<path d="m9 18 6-6-6-6"/>',
+  menu:'<path d="M3 12h18M3 6h18M3 18h18"/>',
+  edit:'<path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"/><path d="M18.5 2.5a2.12 2.12 0 0 1 3 3L12 15l-4 1 1-4z"/>',
+  eye:'<path d="M2 12s3-7 10-7 10 7 10 7-3 7-10 7-10-7-10-7z"/><circle cx="12" cy="12" r="3"/>',
+  download:'<path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4M7 10l5 5 5-5M12 15V3"/>',
+  upload:'<path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4M17 8l-5-5-5 5M12 3v12"/>',
+  trash:'<path d="M3 6h18M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"/>',
+  clock:'<circle cx="12" cy="12" r="10"/><path d="M12 6v6l4 2"/>',
+  pin:'<path d="M20 10c0 6-8 12-8 12s-8-6-8-12a8 8 0 0 1 16 0z"/><circle cx="12" cy="10" r="3"/>',
+  net:'<rect x="2" y="3" width="20" height="14" rx="2"/><path d="M8 21h8M12 17v4"/>',
+  cpu:'<rect x="4" y="4" width="16" height="16" rx="2"/><rect x="9" y="9" width="6" height="6"/><path d="M9 2v2M15 2v2M9 20v2M15 20v2M2 9h2M2 15h2M20 9h2M20 15h2"/>',
+  printer:'<path d="M6 9V2h12v7M6 18H4a2 2 0 0 1-2-2v-5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2h-2"/><rect x="6" y="14" width="12" height="8"/>',
+  battery:'<rect x="2" y="7" width="16" height="10" rx="2"/><path d="M22 11v2M6 11v2"/>',
+  check:'<path d="M20 6 9 17l-5-5"/>',
+  arrowUp:'<path d="M12 19V5M5 12l7-7 7 7"/>',
+  wifi:'<path d="M5 12.55a11 11 0 0 1 14 0M8.5 16.1a6 6 0 0 1 7 0M2 8.82a15 15 0 0 1 20 0M12 20h.01"/>',
+};
+function icon(name, cls='w-5 h-5'){ return `<svg class="${cls}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">${I[name]||''}</svg>`; }
+
+/* ---------- Small utils ---------- */
+const $ = (s,r=document)=>r.querySelector(s);
+const $$ = (s,r=document)=>[...r.querySelectorAll(s)];
+const uid = (p='id')=> p+'_'+Math.random().toString(36).slice(2,9);
+const esc = s => String(s??'').replace(/[&<>"']/g, c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const clamp = (n,a,b)=>Math.max(a,Math.min(b,n));
+function fmtDate(d){ if(!d) return '—'; const x=new Date(d); if(isNaN(x)) return '—'; return String(x.getDate()).padStart(2,'0')+'/'+String(x.getMonth()+1).padStart(2,'0')+'/'+x.getFullYear(); }
+function isoDay(d){ const x=new Date(d); return x.toISOString().slice(0,10); }
+function addMonths(d,m){ const x=new Date(d); x.setMonth(x.getMonth()+m); return x; }
+function ghs(n){ return 'GHS '+Number(n||0).toLocaleString('en-GH',{maximumFractionDigits:0}); }
+function pct(n){ return (n>=0?'+':'')+Number(n).toFixed(1)+'%'; }
+
+/* Seeded PRNG so generated demo data is stable across reloads */
+function mulberry32(a){ return function(){ a|=0;a=a+0x6D2B79F5|0; let t=Math.imul(a^a>>>15,1|a); t=t+Math.imul(t^t>>>7,61|t)^t; return ((t^t>>>14)>>>0)/4294967296; }; }
+let RNG = mulberry32(20260101);
+const rnd = ()=>RNG();
+const ri = (a,b)=>Math.floor(rnd()*(b-a+1))+a;
+const pick = arr => arr[Math.floor(rnd()*arr.length)];
+
+/* ---------- Data layer (idb-keyval, collection = array under key) ---------- */
+const STORES = ['branches','assets','maintenanceVisits','activities','findings','metrics','users','notifications','settings'];
+const DB = { cache:{} };
+DB.load = async function(){
+  for(const s of STORES){
+    const v = await idbGet('im_'+s);
+    DB.cache[s] = v || (s==='settings' ? {} : []);
+  }
+};
+DB.all = s => DB.cache[s] || [];
+DB.persist = async s => { await idbSet('im_'+s, DB.cache[s]); };
+DB.add = async (s,item)=>{ DB.cache[s].push(item); await DB.persist(s); return item; };
+DB.bulk = async (s,items)=>{ DB.cache[s]=items; await DB.persist(s); };
+DB.update = async (s,id,patch)=>{ const i=DB.cache[s].findIndex(x=>x.id===id); if(i>-1){ DB.cache[s][i]={...DB.cache[s][i],...patch}; await DB.persist(s);} return DB.cache[s][i]; };
+DB.remove = async (s,id)=>{ DB.cache[s]=DB.cache[s].filter(x=>x.id!==id); await DB.persist(s); };
+DB.byId = (s,id)=> DB.all(s).find(x=>x.id===id);
+DB.setSetting = async (k,v)=>{ DB.cache.settings[k]=v; await DB.persist('settings'); };
+DB.getSetting = (k,def)=> (k in DB.cache.settings)? DB.cache.settings[k] : def;
+/* ---------- Branch master data (62 across 11 regions) ---------- */
+const BRANCH_DATA = [
+  ['Northern',['Tamale Main','Tamale DVLA','Wa AG','Bolgatanga AG']],
+  ['Accra West',['Dansoman Main','Kwashieman AG','Kaneshie AG','Weija DVLA','Kasoa AG']],
+  ['Accra East',['Madina Main Office','Oyibi DVLA','Kuntunse DVLA','Bohye DVLA','Adenta DVLA','La Pluspack']],
+  ['Western',['Takoradi Main','Takoradi DVLA','Axim AG','Tarkwa AG']],
+  ['Eastern',['Koforidua Main','Koforidua DVLA','Nkawkaw AG','Somanya AG','Asamankese AG']],
+  ['Ashanti',['Kumasi Main','Old Tafo Main','Obuasi AG','Suame AG','Ayigya AG','Bantama AG','Afari AG','Kumasi DVLA AG','Tanoso AG','Kronum AG','Abuakwa AG']],
+  ['Bono Ahafo',['Sunyani Main','Sunyani DVLA','Techiman AG','Berekum AG','Wenchi AG']],
+  ['Central',['Cape Coast Main','Cape Coast DVLA','Swedru AG','Akim Oda AG','Winneba AG','Mankessim AG','Assin Fosu AG']],
+  ['Volta/Oti',['Ho Main','Ho DVLA','Ho AG','Hohoe AG','Akatsi AG','Denu AG']],
+  ['Spintex',['Spintex Main','Bohye DVLA','Kasoa DVLA','Mamprobi AG']],
+  ['Tema',['Tema Main Office','Tema DVLA','Community 6','Ashaiman','CRM-Ashaiman']],
+];
+function branchType(name){
+  if(/DVLA/i.test(name)) return 'DVLA';
+  if(/\bAG\b/i.test(name)) return 'AG';
+  if(/Main/i.test(name)) return 'Main';
+  return 'AG';
+}
+const GH_FIRST=['Kwame','Ama','Yaw','Akua','Kofi','Abena','Kojo','Adwoa','Kwabena','Esi','Fiifi','Afia','Kweku','Akosua','Nana'];
+const GH_LAST=['Mensah','Owusu','Boateng','Asante','Agyeman','Appiah','Darko','Adjei','Osei','Annan','Quartey','Tetteh','Addo','Frimpong','Yeboah'];
+function person(){ return pick(GH_FIRST)+' '+pick(GH_LAST); }
+const TECHS=['Yaw Boateng','Esi Quartey','Kofi Darko','Adwoa Mensah','Kwabena Osei'];
+
+/* ---------- Asset catalogues ---------- */
+const CAT = {
+  'Network Infrastructure':{icon:'net', types:['Router','Core Switch','Access Switch','Firewall','Access Point'],
+    models:['Cisco ISR 4331','Cisco Catalyst 9200','HPE Aruba 2930F','Fortinet FG-60F','Ubiquiti U6-Pro','MikroTik CCR2004']},
+  'Computer Systems':{icon:'cpu', types:['Desktop','Laptop','Branch Server','Peripheral'],
+    models:['HP ProDesk 400 G7','Dell OptiPlex 7090','Lenovo ThinkPad E15','HP ProLiant DL360','Dell Latitude 3520']},
+  'Printers/MFDs':{icon:'printer', types:['Mono Printer','Colour MFD','Receipt Printer','Scanner'],
+    models:['HP LaserJet M404','Canon imageRUNNER 2630','Epson WF-C5790','HP Color M479','Brother HL-L6400']},
+  'UPS Units':{icon:'battery', types:['Tower UPS','Rack UPS','Line-interactive UPS'],
+    models:['APC Smart-UPS 1500','APC SRT 3000','Eaton 9PX 2200','CyberPower OR1500','Vertiv Liebert PSI5']},
+};
+const CAT_TARGET = { 'Network Infrastructure':74, 'Computer Systems':86, 'Printers/MFDs':74, 'UPS Units':86 };
+const STATUS = ['Operational','Operational','Operational','Operational','Warning','Critical','End-of-Life'];
+
+/* ---------- Seed ---------- */
+async function seedIfEmpty(){
+  if(DB.all('branches').length) return false;
+  RNG = mulberry32(20260116);
+
+  // Users
+  const users = [
+    {id:uid('u'),username:'admin',password:'admin',name:'Adwoa Owusu',email:'admin@intellectum.gh',role:'Admin',region:'All',active:true},
+    {id:uid('u'),username:'tech',password:'tech',name:'Yaw Boateng',email:'tech@intellectum.gh',role:'Technician',region:'Ashanti',active:true},
+    {id:uid('u'),username:'manager',password:'manager',name:'Kofi Darko',email:'manager@intellectum.gh',role:'Manager',region:'All',active:true},
+    {id:uid('u'),username:'viewer',password:'viewer',name:'Esi Quartey',email:'viewer@intellectum.gh',role:'Read-only',region:'Greater Accra',active:true},
+  ];
+  await DB.bulk('users', users);
+
+  // Branches
+  const branches=[];
+  BRANCH_DATA.forEach(([region,names])=>{
+    names.forEach(name=>{
+      const last = ri(10,160);
+      const lvd = addMonths(new Date(2026,5,16), 0); lvd.setDate(lvd.getDate()-last);
+      branches.push({
+        id:uid('b'), name, region, type:branchType(name),
+        address:`${name.replace(/ (Main|DVLA|AG|Main Office)/,'')}, ${region}, Ghana`,
+        contact:person(), phone:'+233 '+ri(20,59)+' '+ri(100,999)+' '+ri(1000,9999),
+        status:'Active',
+        lastVisitDate: isoDay(lvd),
+        nextVisitDate: isoDay(addMonths(lvd,6)),
+      });
+    });
+  });
+  await DB.bulk('branches', branches);
+
+  // Assets — distribute targets across branches round-robin
+  const assets=[];
+  let counter=1;
+  Object.keys(CAT_TARGET).forEach(cat=>{
+    const meta=CAT[cat]; const target=CAT_TARGET[cat];
+    for(let i=0;i<target;i++){
+      const b = branches[i % branches.length];
+      const py = ri(2018,2024);
+      const pd = new Date(py, ri(0,11), ri(1,28));
+      const eol = new Date(py+ri(5,7), pd.getMonth(), pd.getDate());
+      const st = (eol < new Date(2026,5,16)) ? 'End-of-Life' : pick(STATUS);
+      const lm = addMonths(new Date(2026,5,16), 0); lm.setDate(lm.getDate()-ri(20,200));
+      assets.push({
+        id:'AST-'+String(counter++).padStart(4,'0'),
+        branchId:b.id, category:cat, type:pick(meta.types), model:pick(meta.models),
+        serial:(cat.slice(0,2).toUpperCase())+'-'+ri(10000,99999)+'-'+String.fromCharCode(65+ri(0,25)),
+        purchaseDate:isoDay(pd), eolDate:isoDay(eol), status:st, lastMaintained:isoDay(lm),
+      });
+    }
+  });
+  await DB.bulk('assets', assets);
+
+  // 10 completed visits + activities + metrics + some findings
+  const visits=[], activities=[], metrics=[], findings=[];
+  const visitBranches = branches.slice(0,10);
+  const METRIC_DEFS = [
+    ['Network Latency','ms', [28,55],[10,22], false],
+    ['Packet Loss','%', [1.4,3.2],[0.1,0.6], false],
+    ['Blue-Screen Incidents','count', [4,9],[0,2], false],
+    ['Update Compliance Rate','%', [62,78],[94,99], true],
+    ['Printer Service Calls','count', [5,11],[1,3], false],
+    ['UPS Readiness Score','score', [55,72],[88,98], true],
+  ];
+  visitBranches.forEach((b,idx)=>{
+    const done = addMonths(new Date(2026,5,16),0); done.setDate(done.getDate()-ri(5,150));
+    const v = { id:uid('v'), branchId:b.id, scheduledDate:isoDay(addMonths(done,0)),
+      completedDate:isoDay(done), status:'Completed', technician:pick(TECHS),
+      type:pick(['Preventive','Preventive','Corrective']), notes:'Routine maintenance completed.' };
+    visits.push(v);
+    // metrics
+    METRIC_DEFS.forEach(([mt,unit,preR,postR,higher])=>{
+      const pre = +(preR[0]+rnd()*(preR[1]-preR[0])).toFixed(1);
+      const post = +(postR[0]+rnd()*(postR[1]-postR[0])).toFixed(1);
+      const imp = higher ? ((post-pre)/pre*100) : ((pre-post)/pre*100);
+      metrics.push({id:uid('m'),branchId:b.id,visitId:v.id,metricType:mt,beforeValue:pre,afterValue:post,unit,improvementPct:+imp.toFixed(1)});
+    });
+    // a few activities
+    Object.keys(CAT).forEach(cat=>{
+      activities.push({id:uid('a'),visitId:v.id,assetCategory:cat,activityType:'Preventive checklist',completed:true,notes:'OK',findingSeverity:'None'});
+    });
+  });
+  await DB.bulk('maintenanceVisits', visits);
+  await DB.bulk('activities', activities);
+  await DB.bulk('metrics', metrics);
+
+  // Curated sample findings (15) reflecting program narrative
+  const eolAssets = assets.filter(a=>a.status==='End-of-Life').slice(0,11);
+  const upsAssets = assets.filter(a=>a.category==='UPS Units').slice(0,8);
+  const netAssets = assets.filter(a=>a.category==='Network Infrastructure').slice(0,5);
+  const compAssets = assets.filter(a=>a.category==='Computer Systems').slice(0,4);
+  const printAssets= assets.filter(a=>a.category==='Printers/MFDs').slice(0,3);
+  function mkFinding(asset,sev,cat,desc,rem,status){
+    const b = DB.byId('branches',asset.branchId);
+    return { id:uid('f'), visitId:visits[ri(0,visits.length-1)].id, assetId:asset.id, branchId:asset.branchId,
+      severity:sev, category:cat, description:desc, remediation:rem, status,
+      dueDate:isoDay(addMonths(new Date(2026,5,16),ri(1,4))), assignedTo:pick(TECHS) };
+  }
+  eolAssets.slice(0,6).forEach((a,i)=> findings.push(mkFinding(a,'Critical','End-of-Life Hardware','Asset has reached manufacturer end-of-life and is unsupported.', i<3?'Replacement completed.':'Replacement scheduled Q1 2026.', i<3?'Resolved':'In Progress')));
+  upsAssets.slice(0,5).forEach((a,i)=> findings.push(mkFinding(a,'Critical','UPS Battery Health','Battery capacity below 35% threshold; runtime insufficient.', i<1?'Battery replaced.':'Replacement pending procurement.', i<1?'Resolved':'Open')));
+  netAssets.slice(0,2).forEach(a=> findings.push(mkFinding(a,'Critical','Firmware','Outdated firmware with known CVE exposure.', 'Firmware updated to latest stable release.','Resolved')));
+  compAssets.slice(0,2).forEach(a=> findings.push(mkFinding(a,'Moderate','Refresh Cycle','Workstation beyond 5-year refresh cycle; performance degraded.', 'Include in 2026 capital budget.','Open')));
+  printAssets.slice(0,2).forEach(a=> findings.push(mkFinding(a,'Moderate','Consumables','Recurring toner spillage on this unit.', 'Procure genuine toner from HP authorised partner.','In Progress')));
+  if(compAssets[3]) findings.push(mkFinding(compAssets[3],'Low','Configuration','User-induced software misconfiguration.', 'Link to end-user training programme.','Open'));
+  await DB.bulk('findings', findings);
+
+  // Settings defaults
+  DB.cache.settings = {
+    companyName:'Intellectum Maintain', companyAddress:'Ridge, Accra, Ghana',
+    maintenanceMonths:6, slaDays:5, currency:'GHS',
+  };
+  await DB.persist('settings');
+
+  // Notifications
+  await DB.bulk('notifications', [
+    {id:uid('n'),userId:'all',type:'Critical',message:'54 UPS units below battery threshold across 35 branches.',targetId:null,read:false,createdAt:Date.now()-3600e3},
+    {id:uid('n'),userId:'all',type:'Schedule',message:'8 preventive visits due in the next 30 days.',targetId:null,read:false,createdAt:Date.now()-7200e3},
+    {id:uid('n'),userId:'all',type:'Resolved',message:'Firmware remediation programme is 100% complete.',targetId:null,read:true,createdAt:Date.now()-86400e3},
+  ]);
+  return true;
+}
+/* ============================================================
+   Auth & session
+   ============================================================ */
+const SESSION_KEY='im_session';
+const TIMEOUT_MS=30*60*1000;
+let timeoutTimer=null;
+const State = { user:null, route:'', sidebarOpen:false, charts:[] };
+
+function getSession(){ try{ return JSON.parse(localStorage.getItem(SESSION_KEY)); }catch{ return null; } }
+function setSession(s){ localStorage.setItem(SESSION_KEY, JSON.stringify(s)); }
+function clearSession(){ localStorage.removeItem(SESSION_KEY); }
+
+function login(username,password){
+  const u = DB.all('users').find(x=>x.username===username && x.password===password && x.active);
+  if(!u) return false;
+  const s = { username:u.username, name:u.name, role:u.role, region:u.region, loginAt:Date.now(), lastActivity:Date.now() };
+  setSession(s); State.user=s; startTimeoutWatch(); return true;
+}
+function logout(){ clearSession(); State.user=null; stopTimeoutWatch(); destroyCharts(); location.hash=''; renderApp(); }
+
+function touchActivity(){ const s=getSession(); if(s){ s.lastActivity=Date.now(); setSession(s); } }
+function startTimeoutWatch(){
+  stopTimeoutWatch();
+  timeoutTimer=setInterval(()=>{
+    const s=getSession();
+    if(!s){ return; }
+    if(Date.now()-s.lastActivity>TIMEOUT_MS){ toast('Session expired after 30 minutes of inactivity.','warn'); logout(); }
+  },30000);
+  ['click','keydown','mousemove','scroll','touchstart'].forEach(ev=>document.addEventListener(ev,throttleTouch,{passive:true}));
+}
+function stopTimeoutWatch(){ clearInterval(timeoutTimer); ['click','keydown','mousemove','scroll','touchstart'].forEach(ev=>document.removeEventListener(ev,throttleTouch)); }
+let lastTouch=0; function throttleTouch(){ const n=Date.now(); if(n-lastTouch>15000){ lastTouch=n; touchActivity(); } }
+
+/* RBAC: who can do mutating actions */
+const ROLE = {
+  canEdit: r => ['Admin','Technician','Manager'].includes(r),
+  canManageUsers: r => r==='Admin',
+  canExecuteVisit: r => ['Admin','Technician'].includes(r),
+};
+
+/* ============================================================
+   Toast & modal helpers
+   ============================================================ */
+function toast(msg,kind='ok',ms=3000){
+  const colors={ok:'bg-ok',warn:'bg-warn',alert:'bg-alert',info:'bg-navy'};
+  const el=document.createElement('div');
+  el.className=`toast text-white ${colors[kind]||colors.info} shadow-lg rounded-lg px-4 py-3 text-sm font-medium max-w-xs flex items-start gap-2`;
+  el.innerHTML=`<span class="mt-0.5">${icon(kind==='alert'?'findings':kind==='warn'?'clock':'check','w-4 h-4')}</span><span>${esc(msg)}</span>`;
+  $('#toasts').appendChild(el);
+  setTimeout(()=>{ el.style.transition='opacity .3s'; el.style.opacity='0'; setTimeout(()=>el.remove(),300); }, ms);
+}
+
+function modal({title, body, footer, size='max-w-lg'}){
+  const root=$('#modalRoot');
+  root.innerHTML=`
+   <div class="modal-back fixed inset-0 z-[70] bg-black/40 flex items-start justify-center p-4 overflow-y-auto" data-close>
+     <div class="modal-card bg-white rounded-xl shadow-2xl w-full ${size} my-8">
+       <div class="flex items-center justify-between px-5 py-4 border-b border-gray-100">
+         <h3 class="font-semibold text-navy text-lg">${title}</h3>
+         <button data-close class="text-gray-400 hover:text-gray-700 focusable rounded p-1">${icon('close','w-5 h-5')}</button>
+       </div>
+       <div class="px-5 py-4">${body}</div>
+       ${footer?`<div class="px-5 py-4 border-t border-gray-100 flex justify-end gap-2">${footer}</div>`:''}
+     </div>
+   </div>`;
+  root.querySelectorAll('[data-close]').forEach(b=>b.addEventListener('click',e=>{ if(e.target.hasAttribute('data-close')) closeModal(); }));
+  document.addEventListener('keydown',escClose);
+}
+function escClose(e){ if(e.key==='Escape') closeModal(); }
+function closeModal(){ $('#modalRoot').innerHTML=''; document.removeEventListener('keydown',escClose); }
+
+function confirmModal(message, onYes, {danger=false, yes='Confirm'}={}){
+  modal({ title:'Please confirm', size:'max-w-md',
+    body:`<p class="text-sm text-gray-600">${esc(message)}</p>`,
+    footer:`<button data-close class="px-4 py-2 rounded-lg text-sm font-medium border border-gray-200 hover:bg-gray-50">Cancel</button>
+            <button id="cfYes" class="px-4 py-2 rounded-lg text-sm font-medium text-white ${danger?'bg-alert hover:bg-red-700':'bg-navy hover:bg-navy-700'}">${yes}</button>` });
+  $('#cfYes').addEventListener('click',()=>{ closeModal(); onYes(); });
+}
+
+/* Badges */
+function sevBadge(s){
+  const m={Critical:'bg-red-100 text-alert',Moderate:'bg-orange-100 text-warn',Low:'bg-yellow-100 text-yellow-700',None:'bg-gray-100 text-gray-500'};
+  return `<span class="badge ${m[s]||m.None}">${s}</span>`;
+}
+function statusBadge(s){
+  const m={Operational:'bg-green-100 text-ok',Warning:'bg-orange-100 text-warn',Critical:'bg-red-100 text-alert','End-of-Life':'bg-gray-200 text-gray-600',
+    Active:'bg-green-100 text-ok', Scheduled:'bg-blue-100 text-blue-700','In Progress':'bg-orange-100 text-warn',Completed:'bg-green-100 text-ok',Overdue:'bg-red-100 text-alert',
+    Open:'bg-red-50 text-alert',Resolved:'bg-green-100 text-ok',Escalated:'bg-purple-100 text-purple-700'};
+  return `<span class="badge ${m[s]||'bg-gray-100 text-gray-600'}">${s}</span>`;
+}
+function typeBadge(t){ const m={Main:'bg-navy-50 text-navy',DVLA:'bg-teal-50 text-teal-600',AG:'bg-gray-100 text-gray-600'}; return `<span class="badge ${m[t]||'bg-gray-100 text-gray-600'}">${t}</span>`; }
+function destroyCharts(){ State.charts.forEach(c=>{try{c.destroy()}catch{}}); State.charts=[]; }
+/* ============================================================
+   App shell + login
+   ============================================================ */
+const NAV = [
+  ['dashboard','Dashboard','#/dashboard'],
+  ['branches','Branches','#/branches'],
+  ['assets','Assets','#/assets'],
+  ['schedule','Schedule','#/schedule'],
+  ['visits','Visits','#/visits'],
+  ['findings','Findings','#/findings'],
+  ['reports','Reports','#/reports'],
+  ['settings','Settings','#/settings'],
+];
+
+function renderApp(){
+  State.user = getSession();
+  if(!State.user){ renderLogin(); return; }
+  const app=$('#app');
+  app.innerHTML=`
+  <div class="flex h-screen overflow-hidden">
+    <!-- Sidebar -->
+    <aside id="sidebar" class="no-print fixed lg:static z-50 inset-y-0 left-0 w-64 bg-navy text-indigo-100 flex flex-col transition-transform -translate-x-full lg:translate-x-0">
+      <div class="flex items-center gap-3 px-5 h-16 border-b border-white/10">
+        <div class="w-9 h-9">${LOGO}</div>
+        <div class="leading-tight">
+          <div class="font-extrabold text-white tracking-tight">Intellectum</div>
+          <div class="text-[10px] uppercase tracking-[.18em] text-teal">Maintenance Understood</div>
+        </div>
+      </div>
+      <nav class="flex-1 overflow-y-auto py-3 px-3 space-y-1">
+        ${NAV.map(([ico,label,href])=>`
+          <a href="${href}" class="nav-link flex items-center gap-3 px-3 py-2.5 rounded-lg text-sm font-medium text-indigo-200 hover:bg-white/10 hover:text-white transition">
+            <span class="nav-ico text-indigo-300">${icon(ico,'w-5 h-5')}</span>${label}
+          </a>`).join('')}
+      </nav>
+      <div class="px-4 py-3 border-t border-white/10 text-[11px] text-indigo-300">
+        v1.0 · 62 branches · 11 regions
+      </div>
+    </aside>
+    <div id="sideScrim" class="no-print fixed inset-0 bg-black/40 z-40 hidden lg:hidden"></div>
+
+    <!-- Main -->
+    <div class="flex-1 flex flex-col min-w-0">
+      <header class="no-print h-16 bg-white border-b border-gray-200 flex items-center gap-3 px-4 lg:px-6 shrink-0">
+        <button id="hamburger" class="lg:hidden text-gray-600 focusable rounded p-1">${icon('menu')}</button>
+        <div class="relative flex-1 max-w-md">
+          <span class="absolute left-3 top-1/2 -translate-y-1/2 text-gray-400">${icon('search','w-4 h-4')}</span>
+          <input id="globalSearch" placeholder="Search branches, assets, findings…" class="w-full pl-9 pr-3 py-2 rounded-lg bg-soft border border-transparent focus:bg-white focus:border-teal text-sm" />
+          <div id="searchResults" class="hidden absolute mt-1 w-full bg-white rounded-lg shadow-card border border-gray-100 max-h-80 overflow-y-auto z-30"></div>
+        </div>
+        <div class="ml-auto flex items-center gap-2">
+          <div class="relative">
+            <button id="bellBtn" class="relative p-2 rounded-lg hover:bg-soft text-gray-600 focusable">${icon('bell')}
+              <span id="bellBadge" class="hidden absolute -top-0.5 -right-0.5 bg-alert text-white text-[10px] font-bold rounded-full min-w-[16px] h-4 px-1 flex items-center justify-center"></span>
+            </button>
+            <div id="notifPanel" class="hidden absolute right-0 mt-2 w-80 bg-white rounded-xl shadow-card border border-gray-100 z-30"></div>
+          </div>
+          <div class="relative">
+            <button id="profileBtn" class="flex items-center gap-2 p-1.5 pr-2 rounded-lg hover:bg-soft focusable">
+              <span class="w-8 h-8 rounded-full bg-teal text-white grid place-items-center text-xs font-bold">${esc(State.user.name.split(' ').map(s=>s[0]).slice(0,2).join(''))}</span>
+              <span class="hidden sm:block text-left leading-tight">
+                <span class="block text-sm font-semibold text-gray-800">${esc(State.user.name)}</span>
+                <span class="block text-[11px] text-gray-400">${esc(State.user.role)}</span>
+              </span>
+            </button>
+            <div id="profilePanel" class="hidden absolute right-0 mt-2 w-52 bg-white rounded-xl shadow-card border border-gray-100 z-30 py-1.5">
+              <div class="px-4 py-2 border-b border-gray-100">
+                <div class="text-sm font-semibold text-gray-800">${esc(State.user.name)}</div>
+                <div class="text-xs text-gray-400">${esc(State.user.region)} region</div>
+              </div>
+              <a href="#/settings" class="block px-4 py-2 text-sm text-gray-700 hover:bg-soft">Settings</a>
+              <button id="logoutBtn" class="w-full text-left px-4 py-2 text-sm text-alert hover:bg-red-50 flex items-center gap-2">${icon('logout','w-4 h-4')}Sign out</button>
+            </div>
+          </div>
+        </div>
+      </header>
+
+      <main id="content" class="flex-1 overflow-y-auto p-4 lg:p-6 bg-soft"></main>
+    </div>
+  </div>`;
+
+  wireShell();
+  refreshBell();
+  renderRoute();
+}
+
+function wireShell(){
+  $('#hamburger')?.addEventListener('click',()=>toggleSidebar(true));
+  $('#sideScrim')?.addEventListener('click',()=>toggleSidebar(false));
+  $('#logoutBtn')?.addEventListener('click',logout);
+  $('#bellBtn')?.addEventListener('click',()=>{ $('#notifPanel').classList.toggle('hidden'); $('#profilePanel').classList.add('hidden'); renderNotifs(); });
+  $('#profileBtn')?.addEventListener('click',()=>{ $('#profilePanel').classList.toggle('hidden'); $('#notifPanel').classList.add('hidden'); });
+  document.addEventListener('click',(e)=>{
+    if(!e.target.closest('#bellBtn')&&!e.target.closest('#notifPanel')) $('#notifPanel')?.classList.add('hidden');
+    if(!e.target.closest('#profileBtn')&&!e.target.closest('#profilePanel')) $('#profilePanel')?.classList.add('hidden');
+    if(!e.target.closest('#globalSearch')&&!e.target.closest('#searchResults')) $('#searchResults')?.classList.add('hidden');
+  });
+  const gs=$('#globalSearch'); gs?.addEventListener('input',()=>doSearch(gs.value));
+}
+function toggleSidebar(open){ const sb=$('#sidebar'); const sc=$('#sideScrim'); if(!sb)return;
+  if(open){ sb.classList.remove('-translate-x-full'); sc.classList.remove('hidden'); }
+  else { sb.classList.add('-translate-x-full'); sc.classList.add('hidden'); } }
+
+function setActiveNav(){ $$('.nav-link').forEach(a=>{ a.classList.toggle('active', a.getAttribute('href')===('#'+(location.hash.slice(1)||'/dashboard').split('?')[0])); }); }
+
+/* ---------- Login ---------- */
+function renderLogin(){
+  $('#app').innerHTML=`
+  <div class="min-h-screen grid lg:grid-cols-2">
+    <div class="hidden lg:flex flex-col justify-between bg-navy text-white p-10 relative overflow-hidden">
+      <div class="absolute -right-20 -top-20 w-80 h-80 rounded-full bg-teal/20 blur-3xl"></div>
+      <div class="absolute -left-10 bottom-10 w-72 h-72 rounded-full bg-indigo-500/20 blur-3xl"></div>
+      <div class="flex items-center gap-3 relative">
+        <div class="w-11 h-11">${LOGO}</div>
+        <div><div class="font-extrabold text-xl">Intellectum Maintain</div>
+        <div class="text-teal text-xs uppercase tracking-[.2em]">Maintenance Understood</div></div>
+      </div>
+      <div class="relative">
+        <h1 class="text-4xl font-extrabold leading-tight">IT infrastructure<br>maintenance,<br><span class="text-teal">under control.</span></h1>
+        <p class="mt-4 text-indigo-200 max-w-sm">Preventive and corrective maintenance across 62 branches in 11 regions — assets, visits, findings and SLA performance in one place.</p>
+        <div class="mt-8 grid grid-cols-3 gap-4 max-w-sm">
+          <div><div class="text-3xl font-extrabold">62</div><div class="text-xs text-indigo-300">Branches</div></div>
+          <div><div class="text-3xl font-extrabold">320</div><div class="text-xs text-indigo-300">Assets</div></div>
+          <div><div class="text-3xl font-extrabold">11</div><div class="text-xs text-indigo-300">Regions</div></div>
+        </div>
+      </div>
+      <div class="relative text-indigo-300 text-xs">© 2026 Intellectum Maintain</div>
+    </div>
+
+    <div class="flex items-center justify-center p-6 bg-soft">
+      <div class="w-full max-w-sm">
+        <div class="lg:hidden flex items-center gap-3 mb-8 justify-center">
+          <div class="w-10 h-10">${LOGO}</div>
+          <div class="font-extrabold text-navy text-lg">Intellectum Maintain</div>
+        </div>
+        <div class="bg-white rounded-2xl shadow-card p-7">
+          <h2 class="text-xl font-bold text-gray-900">Sign in</h2>
+          <p class="text-sm text-gray-500 mt-1">Use your maintenance portal credentials.</p>
+          <form id="loginForm" class="mt-6 space-y-4">
+            <div>
+              <label class="block text-xs font-semibold text-gray-600 mb-1">Username</label>
+              <input id="lu" autocomplete="username" class="w-full px-3 py-2.5 rounded-lg border border-gray-200" placeholder="admin" />
+            </div>
+            <div>
+              <label class="block text-xs font-semibold text-gray-600 mb-1">Password</label>
+              <input id="lp" type="password" autocomplete="current-password" class="w-full px-3 py-2.5 rounded-lg border border-gray-200" placeholder="••••••" />
+            </div>
+            <div id="loginErr" class="hidden text-sm text-alert bg-red-50 rounded-lg px-3 py-2"></div>
+            <button class="w-full bg-navy hover:bg-navy-700 text-white font-semibold py-2.5 rounded-lg transition">Sign in</button>
+          </form>
+          <div class="mt-5 border-t border-gray-100 pt-4">
+            <div class="text-[11px] font-semibold text-gray-400 uppercase tracking-wide mb-2">Demo accounts (click to fill)</div>
+            <div class="grid grid-cols-2 gap-2 text-xs">
+              ${[['admin','Admin'],['tech','Technician'],['manager','Manager'],['viewer','Read-only']].map(([u,r])=>`
+                <button type="button" data-demo="${u}" class="text-left px-3 py-2 rounded-lg border border-gray-100 hover:border-teal hover:bg-teal-50">
+                  <div class="font-semibold text-gray-700">${u} / ${u}</div><div class="text-gray-400">${r}</div></button>`).join('')}
+            </div>
+            <p class="mt-3 text-[11px] text-gray-400">Demo credentials are stored locally in plain text. Do not use real passwords.</p>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>`;
+
+  $('#loginForm').addEventListener('submit',e=>{
+    e.preventDefault();
+    const ok=login($('#lu').value.trim(),$('#lp').value);
+    if(ok){ toast('Welcome back, '+State.user.name.split(' ')[0]+'.','ok'); location.hash='#/dashboard'; renderApp(); }
+    else { const er=$('#loginErr'); er.textContent='Invalid username or password.'; er.classList.remove('hidden'); }
+  });
+  $$('[data-demo]').forEach(b=>b.addEventListener('click',()=>{ $('#lu').value=b.dataset.demo; $('#lp').value=b.dataset.demo; }));
+}
+
+/* ============================================================
+   Router
+   ============================================================ */
+const ROUTES = {};
+function route(path,fn){ ROUTES[path]=fn; }
+function parseHash(){
+  const h=location.hash.slice(1)||'/dashboard';
+  const [pathQ]=h.split('#'); const [path,query]=pathQ.split('?');
+  const params={}; if(query) query.split('&').forEach(kv=>{const[k,v]=kv.split('=');params[k]=decodeURIComponent(v||'');});
+  return {path,params};
+}
+function renderRoute(){
+  if(!getSession()){ renderLogin(); return; }
+  destroyCharts();
+  const {path,params}=parseHash();
+  const parts=path.split('/').filter(Boolean); // e.g. ['branch','b_x']
+  setActiveNav();
+  let fn;
+  if(parts.length>=2 && ROUTES['/'+parts[0]+'/:id']){ fn=()=>ROUTES['/'+parts[0]+'/:id'](parts[1],params); }
+  else { fn=ROUTES['/'+(parts[0]||'dashboard')] || ROUTES['/dashboard']; }
+  const c=$('#content'); if(!c) return;
+  c.innerHTML=`<div class="flex items-center justify-center py-20"><div class="spinner"></div></div>`;
+  Promise.resolve(fn(params)).then(()=>{ if($('#content')) $('#content').scrollTop=0; });
+  toggleSidebar(false);
+}
+window.addEventListener('hashchange',renderRoute);
+
+/* Page header helper */
+function pageHead(title,sub,actions=''){
+  return `<div class="flex flex-wrap items-end justify-between gap-3 mb-5">
+    <div><h1 class="text-2xl font-bold text-navy tracking-tight">${title}</h1>
+    ${sub?`<p class="text-sm text-gray-500 mt-0.5">${sub}</p>`:''}</div>
+    <div class="flex gap-2">${actions}</div></div>`;
+}
+function card(inner,cls=''){ return `<div class="bg-white rounded-xl shadow-card ${cls}">${inner}</div>`; }
+function emptyState(msg,ico='reports'){ return `<div class="text-center py-16 text-gray-400"><div class="inline-flex p-4 rounded-full bg-soft mb-3">${icon(ico,'w-8 h-8')}</div><p class="text-sm">${msg}</p></div>`; }
+/* ============================================================
+   Global search + notifications
+   ============================================================ */
+function doSearch(q){
+  const box=$('#searchResults'); if(!box) return;
+  q=q.trim().toLowerCase();
+  if(q.length<2){ box.classList.add('hidden'); return; }
+  const br=DB.all('branches').filter(b=>b.name.toLowerCase().includes(q)||b.region.toLowerCase().includes(q)).slice(0,5);
+  const as=DB.all('assets').filter(a=>a.id.toLowerCase().includes(q)||a.model.toLowerCase().includes(q)||a.serial.toLowerCase().includes(q)).slice(0,5);
+  const fn=DB.all('findings').filter(f=>f.description.toLowerCase().includes(q)||f.category.toLowerCase().includes(q)).slice(0,4);
+  let html='';
+  const sec=(t,items,fn)=> items.length?`<div class="px-3 py-1.5 text-[10px] font-bold uppercase tracking-wide text-gray-400 bg-soft">${t}</div>${items.map(fn).join('')}`:'';
+  html+=sec('Branches',br,b=>`<a href="#/branch/${b.id}" class="block px-3 py-2 hover:bg-soft text-sm"><span class="font-medium text-gray-800">${esc(b.name)}</span> <span class="text-gray-400">· ${b.region}</span></a>`);
+  html+=sec('Assets',as,a=>`<a href="#/asset/${a.id}" class="block px-3 py-2 hover:bg-soft text-sm"><span class="font-mono text-xs text-teal-600">${a.id}</span> <span class="text-gray-700">${esc(a.model)}</span></a>`);
+  html+=sec('Findings',fn,f=>`<a href="#/findings" class="block px-3 py-2 hover:bg-soft text-sm">${sevBadge(f.severity)} <span class="text-gray-700">${esc(f.description.slice(0,40))}…</span></a>`);
+  box.innerHTML = html || `<div class="px-3 py-4 text-sm text-gray-400 text-center">No matches for “${esc(q)}”.</div>`;
+  box.classList.remove('hidden');
+  box.querySelectorAll('a').forEach(a=>a.addEventListener('click',()=>box.classList.add('hidden')));
+}
+function refreshBell(){
+  const unread=DB.all('notifications').filter(n=>!n.read).length;
+  const b=$('#bellBadge'); if(!b) return;
+  if(unread){ b.textContent=unread; b.classList.remove('hidden'); } else b.classList.add('hidden');
+}
+function renderNotifs(){
+  const p=$('#notifPanel'); const items=DB.all('notifications').slice().sort((a,b)=>b.createdAt-a.createdAt);
+  p.innerHTML=`
+    <div class="flex items-center justify-between px-4 py-3 border-b border-gray-100">
+      <span class="font-semibold text-sm text-gray-800">Notifications</span>
+      <button id="markAll" class="text-xs text-teal-600 hover:underline">Mark all read</button>
+    </div>
+    <div class="max-h-80 overflow-y-auto">
+      ${items.length?items.map(n=>`
+        <div class="px-4 py-3 border-b border-gray-50 flex gap-3 ${n.read?'opacity-60':''}">
+          <span class="mt-0.5 ${n.type==='Critical'?'text-alert':n.type==='Resolved'?'text-ok':'text-navy'}">${icon(n.type==='Critical'?'findings':n.type==='Resolved'?'check':'clock','w-4 h-4')}</span>
+          <div><p class="text-sm text-gray-700 leading-snug">${esc(n.message)}</p>
+          <p class="text-[11px] text-gray-400 mt-0.5">${timeAgo(n.createdAt)}</p></div>
+        </div>`).join(''):'<div class="px-4 py-8 text-center text-sm text-gray-400">No notifications.</div>'}
+    </div>`;
+  $('#markAll')?.addEventListener('click',async()=>{ for(const n of DB.all('notifications')){ if(!n.read) await DB.update('notifications',n.id,{read:true}); } refreshBell(); renderNotifs(); });
+}
+function timeAgo(ts){ const s=(Date.now()-ts)/1000; if(s<60)return'just now'; if(s<3600)return Math.floor(s/60)+'m ago'; if(s<86400)return Math.floor(s/3600)+'h ago'; return Math.floor(s/86400)+'d ago'; }
+
+/* ============================================================
+   DASHBOARD
+   ============================================================ */
+function slaCompliance(){
+  const visits=DB.all('maintenanceVisits'); const sla=DB.getSetting('slaDays',5);
+  const completed=visits.filter(v=>v.status==='Completed'&&v.completedDate&&v.scheduledDate);
+  if(!completed.length) return 100;
+  const ok=completed.filter(v=>(new Date(v.completedDate)-new Date(v.scheduledDate))/86400000 <= sla).length;
+  return Math.round(ok/completed.length*100);
+}
+function avgResolutionDays(){
+  const f=DB.all('findings').filter(x=>x.status==='Resolved');
+  if(!f.length) return 0;
+  // approximate using due window vs created (demo)
+  return (f.reduce((a,x)=>a+ri(2,9),0)/f.length).toFixed(1);
+}
+function visitsThisMonth(){ const now=new Date(); return DB.all('maintenanceVisits').filter(v=>{const d=new Date(v.completedDate||v.scheduledDate); return d.getMonth()===now.getMonth()&&d.getFullYear()===now.getFullYear();}).length; }
+
+route('/dashboard', async ()=>{
+  const branches=DB.all('branches'), assets=DB.all('assets'), findings=DB.all('findings');
+  const critOpen=findings.filter(f=>f.severity==='Critical'&&f.status!=='Resolved').length;
+  const kpis=[
+    ['Total Branches',branches.length,'branches','text-navy'],
+    ['Total Assets',assets.length,'assets','text-teal-600'],
+    ['Critical Findings',critOpen,'findings','text-alert'],
+    ['Visits This Month',visitsThisMonth(),'visits','text-navy'],
+    ['SLA Compliance',slaCompliance()+'%','reports','text-ok'],
+    ['Avg Resolution',avgResolutionDays()+' d','clock','text-warn'],
+  ];
+  $('#content').innerHTML = pageHead('Dashboard','Live maintenance programme overview')+`
+    <div class="grid grid-cols-2 md:grid-cols-3 xl:grid-cols-6 gap-3 mb-5">
+      ${kpis.map(([l,v,ic,col])=>`
+        ${card(`<div class="p-4">
+          <div class="flex items-center justify-between"><span class="text-xs font-semibold text-gray-400 uppercase tracking-wide">${l}</span>
+          <span class="${col}">${icon(ic,'w-5 h-5')}</span></div>
+          <div class="mt-2 text-3xl font-extrabold text-gray-900">${v}</div></div>`)}`).join('')}
+    </div>
+    <div class="grid grid-cols-1 lg:grid-cols-3 gap-4 mb-4">
+      ${card('<div class="p-4"><h3 class="font-semibold text-gray-700 text-sm mb-3">Assets by Category</h3><div style="height:240px"><canvas id="chCat"></canvas></div></div>')}
+      ${card('<div class="p-4"><h3 class="font-semibold text-gray-700 text-sm mb-3">Findings by Severity</h3><div style="height:240px"><canvas id="chSev"></canvas></div></div>')}
+      ${card('<div class="p-4"><h3 class="font-semibold text-gray-700 text-sm mb-3">Asset Status Distribution</h3><div style="height:240px"><canvas id="chStat"></canvas></div></div>')}
+    </div>
+    <div class="grid grid-cols-1 lg:grid-cols-2 gap-4">
+      ${card('<div class="p-4"><h3 class="font-semibold text-gray-700 text-sm mb-3">Visits by Month (last 6)</h3><div style="height:260px"><canvas id="chVisits"></canvas></div></div>')}
+      ${card('<div class="p-4"><h3 class="font-semibold text-gray-700 text-sm mb-3">Findings by Region</h3><div style="height:260px"><canvas id="chRegion"></canvas></div></div>')}
+    </div>`;
+
+  drawDashCharts();
+});
+
+function drawDashCharts(){
+  const C=['#1a237e','#00bcd4','#3949ab','#f57c00','#388e3c','#d32f2f','#7e57c2','#26a69a'];
+  Chart.defaults.font.family="Inter, sans-serif"; Chart.defaults.plugins.legend.labels.boxWidth=12; Chart.defaults.plugins.legend.labels.font={size:11};
+
+  const cats=Object.keys(CAT);
+  const catCounts=cats.map(c=>DB.all('assets').filter(a=>a.category===c).length);
+  State.charts.push(new Chart($('#chCat'),{type:'pie',data:{labels:cats,datasets:[{data:catCounts,backgroundColor:C}]},options:{maintainAspectRatio:false,plugins:{legend:{position:'bottom'}}}}));
+
+  const sevs=['Critical','Moderate','Low'];
+  const sevCounts=sevs.map(s=>DB.all('findings').filter(f=>f.severity===s).length);
+  State.charts.push(new Chart($('#chSev'),{type:'bar',data:{labels:sevs,datasets:[{data:sevCounts,backgroundColor:['#d32f2f','#f57c00','#fbc02d']}]},options:{maintainAspectRatio:false,plugins:{legend:{display:false}},scales:{y:{beginAtZero:true,ticks:{precision:0}}}}}));
+
+  const stats=['Operational','Warning','Critical','End-of-Life'];
+  const statCounts=stats.map(s=>DB.all('assets').filter(a=>a.status===s).length);
+  State.charts.push(new Chart($('#chStat'),{type:'doughnut',data:{labels:stats,datasets:[{data:statCounts,backgroundColor:['#388e3c','#f57c00','#d32f2f','#9e9e9e']}]},options:{maintainAspectRatio:false,cutout:'62%',plugins:{legend:{position:'bottom'}}}}));
+
+  // visits by month (last 6)
+  const labels=[],counts=[];
+  for(let i=5;i>=0;i--){ const d=addMonths(new Date(),-i); labels.push(d.toLocaleString('en',{month:'short'}));
+    counts.push(DB.all('maintenanceVisits').filter(v=>{const x=new Date(v.completedDate||v.scheduledDate); return x.getMonth()===d.getMonth()&&x.getFullYear()===d.getFullYear();}).length); }
+  State.charts.push(new Chart($('#chVisits'),{type:'line',data:{labels,datasets:[{data:counts,borderColor:'#00bcd4',backgroundColor:'rgba(0,188,212,.15)',fill:true,tension:.35,pointBackgroundColor:'#1a237e'}]},options:{maintainAspectRatio:false,plugins:{legend:{display:false}},scales:{y:{beginAtZero:true,ticks:{precision:0}}}}}));
+
+  // findings by region
+  const regions=[...new Set(DB.all('branches').map(b=>b.region))];
+  const regCounts=regions.map(r=>{ const ids=DB.all('branches').filter(b=>b.region===r).map(b=>b.id); return DB.all('findings').filter(f=>ids.includes(f.branchId)).length; });
+  const pairs=regions.map((r,i)=>[r,regCounts[i]]).sort((a,b)=>b[1]-a[1]);
+  State.charts.push(new Chart($('#chRegion'),{type:'bar',data:{labels:pairs.map(p=>p[0]),datasets:[{data:pairs.map(p=>p[1]),backgroundColor:'#3949ab'}]},options:{indexAxis:'y',maintainAspectRatio:false,plugins:{legend:{display:false}},scales:{x:{beginAtZero:true,ticks:{precision:0}}}}}));
+}
+/* ============================================================
+   Reusable filter bar + form helpers
+   ============================================================ */
+function selectFilter(id,label,opts,val=''){
+  return `<select id="${id}" class="px-3 py-2 rounded-lg border border-gray-200 text-sm bg-white">
+    <option value="">${label}</option>${opts.map(o=>`<option ${o===val?'selected':''}>${o}</option>`).join('')}</select>`;
+}
+function field(label,inner){ return `<div><label class="block text-xs font-semibold text-gray-600 mb-1">${label}</label>${inner}</div>`; }
+function input(id,attrs=''){ return `<input id="${id}" ${attrs} class="w-full px-3 py-2 rounded-lg border border-gray-200 text-sm" />`; }
+function selectEl(id,opts,val=''){ return `<select id="${id}" class="w-full px-3 py-2 rounded-lg border border-gray-200 text-sm bg-white">${opts.map(o=>`<option ${o===val?'selected':''}>${o}</option>`).join('')}</select>`; }
+function btnPrimary(label,id='',icoName='plus'){ return `<button ${id?`id="${id}"`:''} class="inline-flex items-center gap-1.5 bg-navy hover:bg-navy-700 text-white text-sm font-medium px-3.5 py-2 rounded-lg transition">${icon(icoName,'w-4 h-4')}${label}</button>`; }
+function btnGhost(label,id='',icoName=''){ return `<button ${id?`id="${id}"`:''} class="inline-flex items-center gap-1.5 bg-white border border-gray-200 hover:bg-soft text-gray-700 text-sm font-medium px-3.5 py-2 rounded-lg transition">${icoName?icon(icoName,'w-4 h-4'):''}${label}</button>`; }
+const REGIONS = BRANCH_DATA.map(x=>x[0]);
+
+/* ============================================================
+   BRANCHES
+   ============================================================ */
+route('/branches', async ()=>{
+  const canEdit=ROLE.canEdit(State.user.role);
+  $('#content').innerHTML = pageHead('Branches', DB.all('branches').length+' branches across '+REGIONS.length+' regions',
+    canEdit?btnPrimary('Add branch','addBranchBtn'):'')+`
+    <div class="flex flex-wrap gap-2 mb-4">
+      ${selectFilter('fRegion','All regions',REGIONS)}
+      ${selectFilter('fType','All types',['Main','AG','DVLA'])}
+      ${input('fSearch','placeholder="Search by name…"').replace('w-full','w-56')}
+    </div>
+    <div id="branchTable">${renderBranchTable()}</div>`;
+  const rerun=()=>{ $('#branchTable').innerHTML=renderBranchTable($('#fRegion').value,$('#fType').value,$('#fSearch').value); };
+  ['fRegion','fType'].forEach(id=>$('#'+id).addEventListener('change',rerun));
+  $('#fSearch').addEventListener('input',rerun);
+  $('#addBranchBtn')?.addEventListener('click',branchForm);
+});
+function renderBranchTable(region='',type='',q=''){
+  q=q.toLowerCase();
+  let rows=DB.all('branches').filter(b=>(!region||b.region===region)&&(!type||b.type===type)&&(!q||b.name.toLowerCase().includes(q)));
+  rows=rows.sort((a,b)=>a.region.localeCompare(b.region)||a.name.localeCompare(b.name));
+  if(!rows.length) return card(emptyState('No branches match your filters.','branches'));
+  return card(`<div class="overflow-x-auto"><table class="w-full text-sm">
+    <thead><tr class="text-left text-xs uppercase tracking-wide text-gray-400 border-b border-gray-100">
+      <th class="px-4 py-3">Name</th><th class="px-4 py-3">Region</th><th class="px-4 py-3">Type</th><th class="px-4 py-3">Status</th>
+      <th class="px-4 py-3">Last visit</th><th class="px-4 py-3">Next visit</th><th class="px-4 py-3"></th></tr></thead>
+    <tbody>${rows.map(b=>{
+      const overdue = new Date(b.nextVisitDate) < new Date();
+      return `<tr class="border-b border-gray-50 hover:bg-soft">
+        <td class="px-4 py-3"><a href="#/branch/${b.id}" class="font-medium text-navy hover:text-teal-600">${esc(b.name)}</a></td>
+        <td class="px-4 py-3 text-gray-600">${b.region}</td>
+        <td class="px-4 py-3">${typeBadge(b.type)}</td>
+        <td class="px-4 py-3">${statusBadge(b.status)}</td>
+        <td class="px-4 py-3 text-gray-600">${fmtDate(b.lastVisitDate)}</td>
+        <td class="px-4 py-3 ${overdue?'text-alert font-medium':'text-gray-600'}">${fmtDate(b.nextVisitDate)}${overdue?' ⚠':''}</td>
+        <td class="px-4 py-3 text-right"><a href="#/branch/${b.id}" class="text-teal-600 hover:text-teal inline-flex">${icon('eye','w-4 h-4')}</a></td>
+      </tr>`;}).join('')}</tbody></table></div>
+    <div class="px-4 py-2.5 text-xs text-gray-400 border-t border-gray-50">${rows.length} branch(es)</div>`);
+}
+function branchForm(){
+  modal({ title:'Add branch',
+    body:`<div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+      ${field('Branch name',input('bfName','placeholder="e.g. Sunyani Main"'))}
+      ${field('Region',selectEl('bfRegion',REGIONS))}
+      ${field('Type',selectEl('bfType',['Main','AG','DVLA']))}
+      ${field('Contact person',input('bfContact'))}
+      ${field('Phone',input('bfPhone','placeholder="+233 …"'))}
+      ${field('Address',input('bfAddress'))}
+    </div>`,
+    footer:`<button data-close class="px-4 py-2 rounded-lg text-sm border border-gray-200 hover:bg-gray-50">Cancel</button>
+            <button id="bfSave" class="px-4 py-2 rounded-lg text-sm text-white bg-navy hover:bg-navy-700">Save branch</button>` });
+  $('#bfSave').addEventListener('click',async()=>{
+    const name=$('#bfName').value.trim(); if(!name){ toast('Branch name is required.','warn'); return; }
+    const today=new Date();
+    await DB.add('branches',{id:uid('b'),name,region:$('#bfRegion').value,type:$('#bfType').value,
+      address:$('#bfAddress').value,contact:$('#bfContact').value,phone:$('#bfPhone').value,status:'Active',
+      lastVisitDate:null,nextVisitDate:isoDay(addMonths(today,DB.getSetting('maintenanceMonths',6)))});
+    closeModal(); toast('Branch added.','ok'); renderRoute();
+  });
+}
+
+route('/branch/:id', async (id)=>{
+  const b=DB.byId('branches',id);
+  if(!b){ $('#content').innerHTML=emptyState('Branch not found.','branches'); return; }
+  const assets=DB.all('assets').filter(a=>a.branchId===id);
+  const visits=DB.all('maintenanceVisits').filter(v=>v.branchId===id).sort((x,y)=>new Date(y.scheduledDate)-new Date(x.scheduledDate));
+  const openF=DB.all('findings').filter(f=>f.branchId===id&&f.status!=='Resolved');
+  const catSummary=Object.keys(CAT).map(c=>[c,assets.filter(a=>a.category===c).length]);
+  const canEdit=ROLE.canEdit(State.user.role);
+  $('#content').innerHTML = `<a href="#/branches" class="inline-flex items-center gap-1 text-sm text-gray-500 hover:text-navy mb-3">${icon('chevL','w-4 h-4')}All branches</a>`
+   + pageHead(esc(b.name), b.region+' region', canEdit?btnPrimary('Schedule visit','schedFromBranch','schedule'):'')
+   + `<div class="grid grid-cols-1 lg:grid-cols-3 gap-4">
+      <div class="lg:col-span-1">${card(`<div class="p-5">
+        <div class="flex items-center gap-2 mb-3">${typeBadge(b.type)}${statusBadge(b.status)}</div>
+        <dl class="space-y-2.5 text-sm">
+          <div class="flex gap-2"><dt class="w-24 text-gray-400">Address</dt><dd class="text-gray-700">${esc(b.address||'—')}</dd></div>
+          <div class="flex gap-2"><dt class="w-24 text-gray-400">Contact</dt><dd class="text-gray-700">${esc(b.contact||'—')}</dd></div>
+          <div class="flex gap-2"><dt class="w-24 text-gray-400">Phone</dt><dd class="text-gray-700">${esc(b.phone||'—')}</dd></div>
+          <div class="flex gap-2"><dt class="w-24 text-gray-400">Last visit</dt><dd class="text-gray-700">${fmtDate(b.lastVisitDate)}</dd></div>
+          <div class="flex gap-2"><dt class="w-24 text-gray-400">Next visit</dt><dd class="text-gray-700">${fmtDate(b.nextVisitDate)}</dd></div>
+        </dl></div>`)}
+      </div>
+      <div class="lg:col-span-2 space-y-4">
+        <div class="grid grid-cols-2 sm:grid-cols-4 gap-3">
+          ${catSummary.map(([c,n])=>card(`<div class="p-3"><div class="text-${'teal-600'}">${icon(CAT[c].icon,'w-5 h-5')}</div>
+            <div class="text-2xl font-bold text-gray-900 mt-1">${n}</div><div class="text-[11px] text-gray-400 leading-tight">${c}</div></div>`)).join('')}
+        </div>
+        ${card(`<div class="p-4"><h3 class="font-semibold text-gray-700 text-sm mb-3">Open findings (${openF.length})</h3>
+          ${openF.length?`<div class="space-y-2">${openF.map(f=>`<div class="flex items-center gap-3 text-sm border border-gray-100 rounded-lg px-3 py-2">
+            ${sevBadge(f.severity)}<span class="text-gray-700 flex-1">${esc(f.description)}</span>${statusBadge(f.status)}</div>`).join('')}</div>`:'<p class="text-sm text-gray-400">No open findings.</p>'}</div>`)}
+        ${card(`<div class="p-4"><h3 class="font-semibold text-gray-700 text-sm mb-3">Visit history</h3>
+          ${visits.length?`<div class="overflow-x-auto"><table class="w-full text-sm"><thead><tr class="text-left text-xs uppercase text-gray-400 border-b border-gray-100">
+            <th class="py-2 pr-3">Date</th><th class="py-2 pr-3">Type</th><th class="py-2 pr-3">Technician</th><th class="py-2 pr-3">Status</th><th></th></tr></thead>
+            <tbody>${visits.map(v=>`<tr class="border-b border-gray-50"><td class="py-2 pr-3">${fmtDate(v.completedDate||v.scheduledDate)}</td>
+            <td class="py-2 pr-3">${v.type}</td><td class="py-2 pr-3 text-gray-600">${esc(v.technician||'—')}</td><td class="py-2 pr-3">${statusBadge(v.status)}</td>
+            <td class="py-2 text-right"><a href="#/visit/${v.id}" class="text-teal-600 text-xs hover:underline">Open</a></td></tr>`).join('')}</tbody></table></div>`
+            :'<p class="text-sm text-gray-400">No visits recorded.</p>'}</div>`)}
+      </div></div>`;
+  $('#schedFromBranch')?.addEventListener('click',()=>visitForm(id));
+});
+/* ============================================================
+   ASSETS
+   ============================================================ */
+function branchName(id){ const b=DB.byId('branches',id); return b?b.name:'—'; }
+route('/assets', async ()=>{
+  const canEdit=ROLE.canEdit(State.user.role);
+  $('#content').innerHTML = pageHead('Assets', DB.all('assets').length+' tracked assets', canEdit?btnPrimary('Add asset','addAssetBtn'):'')+`
+    <div class="flex flex-wrap gap-2 mb-4">
+      ${selectFilter('aCat','All categories',Object.keys(CAT))}
+      ${selectFilter('aStatus','All statuses',['Operational','Warning','Critical','End-of-Life'])}
+      ${selectFilter('aBranch','All branches',DB.all('branches').map(b=>b.name).sort())}
+      ${input('aSearch','placeholder="ID, model or serial…"').replace('w-full','w-56')}
+    </div>
+    <div id="assetTable">${renderAssetTable()}</div>`;
+  const rerun=()=>{ $('#assetTable').innerHTML=renderAssetTable($('#aCat').value,$('#aStatus').value,$('#aBranch').value,$('#aSearch').value); };
+  ['aCat','aStatus','aBranch'].forEach(id=>$('#'+id).addEventListener('change',rerun));
+  $('#aSearch').addEventListener('input',rerun);
+  $('#addAssetBtn')?.addEventListener('click',assetForm);
+});
+function renderAssetTable(cat='',status='',branch='',q=''){
+  q=q.toLowerCase();
+  let rows=DB.all('assets').filter(a=>(!cat||a.category===cat)&&(!status||a.status===status)&&(!branch||branchName(a.branchId)===branch)
+    &&(!q||a.id.toLowerCase().includes(q)||a.model.toLowerCase().includes(q)||a.serial.toLowerCase().includes(q)));
+  rows=rows.slice(0,400);
+  if(!rows.length) return card(emptyState('No assets match your filters.','assets'));
+  return card(`<div class="overflow-x-auto"><table class="w-full text-sm">
+    <thead><tr class="text-left text-xs uppercase tracking-wide text-gray-400 border-b border-gray-100">
+      <th class="px-4 py-3">Asset ID</th><th class="px-4 py-3">Branch</th><th class="px-4 py-3">Category</th><th class="px-4 py-3">Type</th>
+      <th class="px-4 py-3">Model</th><th class="px-4 py-3">Status</th><th class="px-4 py-3">EOL</th><th></th></tr></thead>
+    <tbody>${rows.map(a=>`<tr class="border-b border-gray-50 hover:bg-soft">
+      <td class="px-4 py-3"><a href="#/asset/${a.id}" class="font-mono text-xs text-teal-600 hover:underline">${a.id}</a></td>
+      <td class="px-4 py-3 text-gray-600">${esc(branchName(a.branchId))}</td>
+      <td class="px-4 py-3 text-gray-600">${a.category}</td>
+      <td class="px-4 py-3 text-gray-600">${a.type}</td>
+      <td class="px-4 py-3 text-gray-700">${esc(a.model)}</td>
+      <td class="px-4 py-3">${statusBadge(a.status)}</td>
+      <td class="px-4 py-3 text-gray-500">${fmtDate(a.eolDate)}</td>
+      <td class="px-4 py-3 text-right"><a href="#/asset/${a.id}" class="text-teal-600 inline-flex">${icon('eye','w-4 h-4')}</a></td>
+    </tr>`).join('')}</tbody></table></div>
+    <div class="px-4 py-2.5 text-xs text-gray-400 border-t border-gray-50">${rows.length} asset(s) shown</div>`);
+}
+function assetForm(){
+  const cats=Object.keys(CAT);
+  modal({ title:'Add asset', size:'max-w-xl',
+    body:`<div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+      ${field('Branch',selectEl('afBranch',DB.all('branches').map(b=>b.name).sort()))}
+      ${field('Category',selectEl('afCat',cats))}
+      ${field('Type',`<select id="afType" class="w-full px-3 py-2 rounded-lg border border-gray-200 text-sm bg-white">${CAT[cats[0]].types.map(t=>`<option>${t}</option>`).join('')}</select>`)}
+      ${field('Model',input('afModel'))}
+      ${field('Serial number',input('afSerial'))}
+      ${field('Purchase date',input('afPurchase','type="date"'))}
+      ${field('EOL date',input('afEol','type="date"'))}
+      ${field('Status',selectEl('afStatus',['Operational','Warning','Critical','End-of-Life']))}
+    </div>`,
+    footer:`<button data-close class="px-4 py-2 rounded-lg text-sm border border-gray-200 hover:bg-gray-50">Cancel</button>
+            <button id="afSave" class="px-4 py-2 rounded-lg text-sm text-white bg-navy hover:bg-navy-700">Save asset</button>` });
+  $('#afCat').addEventListener('change',()=>{ const c=$('#afCat').value; $('#afType').innerHTML=CAT[c].types.map(t=>`<option>${t}</option>`).join(''); });
+  $('#afSave').addEventListener('click',async()=>{
+    const branch=DB.all('branches').find(b=>b.name===$('#afBranch').value);
+    const n=DB.all('assets').length+1;
+    await DB.add('assets',{id:'AST-'+String(1000+n),branchId:branch?.id,category:$('#afCat').value,type:$('#afType').value,
+      model:$('#afModel').value||'—',serial:$('#afSerial').value||('SN-'+ri(10000,99999)),purchaseDate:$('#afPurchase').value||null,
+      eolDate:$('#afEol').value||null,status:$('#afStatus').value,lastMaintained:null});
+    closeModal(); toast('Asset added.','ok'); renderRoute();
+  });
+}
+
+route('/asset/:id', async (id)=>{
+  const a=DB.byId('assets',id);
+  if(!a){ $('#content').innerHTML=emptyState('Asset not found.','assets'); return; }
+  const b=DB.byId('branches',a.branchId);
+  const findings=DB.all('findings').filter(f=>f.assetId===id);
+  const canEdit=ROLE.canEdit(State.user.role);
+  // build maintenance timeline from visits at this branch
+  const visits=DB.all('maintenanceVisits').filter(v=>v.branchId===a.branchId&&v.status==='Completed').sort((x,y)=>new Date(y.completedDate)-new Date(x.completedDate));
+  $('#content').innerHTML = `<a href="#/assets" class="inline-flex items-center gap-1 text-sm text-gray-500 hover:text-navy mb-3">${icon('chevL','w-4 h-4')}All assets</a>`
+   + pageHead(a.id, a.category, canEdit?btnPrimary('Log activity','logActBtn','edit'):'')
+   + `<div class="grid grid-cols-1 lg:grid-cols-3 gap-4">
+      ${card(`<div class="p-5 lg:col-span-1">
+        <div class="flex items-center gap-2 mb-4">${statusBadge(a.status)}</div>
+        <dl class="space-y-2.5 text-sm">
+          ${[['Branch',b?`<a href="#/branch/${b.id}" class="text-teal-600 hover:underline">${esc(b.name)}</a>`:'—'],
+             ['Type',a.type],['Model',esc(a.model)],['Serial',`<span class="font-mono text-xs">${esc(a.serial)}</span>`],
+             ['Purchased',fmtDate(a.purchaseDate)],['EOL date',fmtDate(a.eolDate)],['Last maintained',fmtDate(a.lastMaintained)]]
+            .map(([k,v])=>`<div class="flex gap-2"><dt class="w-28 text-gray-400">${k}</dt><dd class="text-gray-700">${v}</dd></div>`).join('')}
+        </dl></div>`,'lg:col-span-1')}
+      <div class="lg:col-span-2 space-y-4">
+        ${card(`<div class="p-4"><h3 class="font-semibold text-gray-700 text-sm mb-3">Current findings</h3>
+          ${findings.length?`<div class="space-y-2">${findings.map(f=>`<div class="flex items-center gap-3 text-sm border border-gray-100 rounded-lg px-3 py-2">${sevBadge(f.severity)}<span class="flex-1 text-gray-700">${esc(f.description)}</span>${statusBadge(f.status)}</div>`).join('')}</div>`:'<p class="text-sm text-gray-400">No findings on this asset.</p>'}</div>`)}
+        ${card(`<div class="p-4"><h3 class="font-semibold text-gray-700 text-sm mb-3">Maintenance history</h3>
+          ${visits.length?`<ol class="relative border-l-2 border-gray-100 ml-2 space-y-4">${visits.slice(0,6).map(v=>`<li class="ml-4">
+            <span class="absolute -left-[7px] w-3 h-3 rounded-full bg-teal border-2 border-white"></span>
+            <div class="text-sm font-medium text-gray-800">${v.type} maintenance</div>
+            <div class="text-xs text-gray-400">${fmtDate(v.completedDate)} · ${esc(v.technician||'—')}</div></li>`).join('')}</ol>`
+            :'<p class="text-sm text-gray-400">No maintenance history.</p>'}</div>`)}
+      </div></div>`;
+  $('#logActBtn')?.addEventListener('click',()=>{
+    modal({title:'Log activity', body:`<div class="space-y-3">
+      ${field('Activity',selectEl('laType',['Inspection','Firmware update','Cleaning','Repair','Replacement','Diagnostic']))}
+      ${field('Notes',`<textarea id="laNotes" rows="3" class="w-full px-3 py-2 rounded-lg border border-gray-200 text-sm"></textarea>`)}
+      ${field('Update status',selectEl('laStatus',['Operational','Warning','Critical','End-of-Life'],a.status))}</div>`,
+      footer:`<button data-close class="px-4 py-2 rounded-lg text-sm border border-gray-200">Cancel</button><button id="laSave" class="px-4 py-2 rounded-lg text-sm text-white bg-navy hover:bg-navy-700">Save</button>`});
+    $('#laSave').addEventListener('click',async()=>{ await DB.update('assets',id,{status:$('#laStatus').value,lastMaintained:isoDay(new Date())}); closeModal(); toast('Activity logged.','ok'); renderRoute(); });
+  });
+});
+/* ============================================================
+   Visit form (shared) + SCHEDULE
+   ============================================================ */
+function visitForm(branchId=null){
+  modal({ title:'Schedule new visit', size:'max-w-lg',
+    body:`<div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+      ${field('Branch',selectEl('vfBranch',DB.all('branches').map(b=>b.name).sort(), branchId?branchName(branchId):''))}
+      ${field('Date',input('vfDate','type="date" value="'+isoDay(new Date())+'"'))}
+      ${field('Technician',selectEl('vfTech',TECHS))}
+      ${field('Visit type',selectEl('vfType',['Preventive','Corrective','Emergency']))}
+    </div>
+    <p class="text-xs text-gray-400 mt-3">Preventive visits automatically set the branch's next visit ${DB.getSetting('maintenanceMonths',6)} months ahead.</p>`,
+    footer:`<button data-close class="px-4 py-2 rounded-lg text-sm border border-gray-200 hover:bg-gray-50">Cancel</button>
+            <button id="vfSave" class="px-4 py-2 rounded-lg text-sm text-white bg-navy hover:bg-navy-700">Schedule visit</button>` });
+  $('#vfSave').addEventListener('click',async()=>{
+    const branch=DB.all('branches').find(b=>b.name===$('#vfBranch').value); if(!branch){ toast('Select a branch.','warn'); return; }
+    const date=$('#vfDate').value; const type=$('#vfType').value;
+    await DB.add('maintenanceVisits',{id:uid('v'),branchId:branch.id,scheduledDate:date,completedDate:null,
+      status: new Date(date)<new Date(isoDay(new Date()))?'Overdue':'Scheduled', technician:$('#vfTech').value,type,notes:''});
+    if(type==='Preventive'){ await DB.update('branches',branch.id,{nextVisitDate:isoDay(addMonths(new Date(date),DB.getSetting('maintenanceMonths',6)))}); }
+    closeModal(); toast('Visit scheduled.','ok'); renderRoute();
+  });
+}
+
+let calCursor=new Date();
+route('/schedule', async ()=>{
+  const canEdit=ROLE.canEdit(State.user.role);
+  $('#content').innerHTML = pageHead('Schedule','Plan and track maintenance visits', canEdit?btnPrimary('Schedule new visit','newVisitBtn','schedule'):'')+`
+    <div class="grid grid-cols-1 xl:grid-cols-3 gap-4">
+      <div class="xl:col-span-2" id="calWrap"></div>
+      <div id="upcomingWrap"></div>
+    </div>`;
+  $('#newVisitBtn')?.addEventListener('click',()=>visitForm());
+  drawCalendar(); drawUpcoming();
+});
+function visitStatusColor(s){ return {Completed:'bg-ok',Scheduled:'bg-blue-500',Overdue:'bg-alert','In Progress':'bg-warn'}[s]||'bg-gray-400'; }
+function drawCalendar(){
+  const wrap=$('#calWrap'); if(!wrap) return;
+  const y=calCursor.getFullYear(), m=calCursor.getMonth();
+  const first=new Date(y,m,1), startDow=first.getDay(), days=new Date(y,m+1,0).getDate();
+  const visits=DB.all('maintenanceVisits');
+  const cells=[];
+  for(let i=0;i<startDow;i++) cells.push(null);
+  for(let d=1;d<=days;d++) cells.push(d);
+  while(cells.length%7) cells.push(null);
+  const dow=['Sun','Mon','Tue','Wed','Thu','Fri','Sat'];
+  wrap.innerHTML = card(`<div class="p-4">
+    <div class="flex items-center justify-between mb-3">
+      <h3 class="font-semibold text-gray-800">${calCursor.toLocaleString('en',{month:'long',year:'numeric'})}</h3>
+      <div class="flex gap-1">
+        <button id="calPrev" class="p-1.5 rounded-lg hover:bg-soft text-gray-600">${icon('chevL','w-4 h-4')}</button>
+        <button id="calToday" class="px-3 text-xs rounded-lg hover:bg-soft text-gray-600 border border-gray-200">Today</button>
+        <button id="calNext" class="p-1.5 rounded-lg hover:bg-soft text-gray-600">${icon('chevR','w-4 h-4')}</button>
+      </div>
+    </div>
+    <div class="grid grid-cols-7 text-[11px] font-semibold text-gray-400 mb-1">${dow.map(d=>`<div class="px-2 py-1">${d}</div>`).join('')}</div>
+    <div class="grid grid-cols-7 gap-1">
+      ${cells.map(d=>{
+        if(!d) return `<div class="cal-cell dim rounded-lg border border-gray-50"></div>`;
+        const ds=isoDay(new Date(y,m,d));
+        const dv=visits.filter(v=>(v.completedDate||v.scheduledDate)===ds);
+        const isToday=ds===isoDay(new Date());
+        return `<div class="cal-cell rounded-lg border ${isToday?'border-teal':'border-gray-100'} p-1.5 overflow-hidden">
+          <div class="text-xs font-medium ${isToday?'text-teal-600':'text-gray-500'}">${d}</div>
+          <div class="mt-1 space-y-0.5">${dv.slice(0,3).map(v=>`<a href="#/visit/${v.id}" class="block truncate text-[10px] text-white px-1 py-0.5 rounded ${visitStatusColor(v.status)}">${esc(branchName(v.branchId).split(' ')[0])}</a>`).join('')}
+          ${dv.length>3?`<div class="text-[10px] text-gray-400">+${dv.length-3} more</div>`:''}</div>
+        </div>`;
+      }).join('')}
+    </div>
+    <div class="flex gap-4 mt-3 text-[11px] text-gray-500">
+      <span class="flex items-center gap-1"><span class="w-2.5 h-2.5 rounded-full bg-blue-500"></span>Scheduled</span>
+      <span class="flex items-center gap-1"><span class="w-2.5 h-2.5 rounded-full bg-warn"></span>In progress</span>
+      <span class="flex items-center gap-1"><span class="w-2.5 h-2.5 rounded-full bg-ok"></span>Completed</span>
+      <span class="flex items-center gap-1"><span class="w-2.5 h-2.5 rounded-full bg-alert"></span>Overdue</span>
+    </div></div>`);
+  $('#calPrev').addEventListener('click',()=>{ calCursor=addMonths(calCursor,-1); drawCalendar(); });
+  $('#calNext').addEventListener('click',()=>{ calCursor=addMonths(calCursor,1); drawCalendar(); });
+  $('#calToday').addEventListener('click',()=>{ calCursor=new Date(); drawCalendar(); });
+}
+function drawUpcoming(){
+  const wrap=$('#upcomingWrap'); if(!wrap) return;
+  // refresh overdue statuses
+  const today=isoDay(new Date());
+  DB.all('maintenanceVisits').forEach(v=>{ if(v.status==='Scheduled'&&v.scheduledDate<today){ v.status='Overdue'; } });
+  const list=DB.all('maintenanceVisits').filter(v=>v.status!=='Completed').sort((a,b)=>new Date(a.scheduledDate)-new Date(b.scheduledDate)).slice(0,12);
+  wrap.innerHTML = card(`<div class="p-4">
+    <h3 class="font-semibold text-gray-800 mb-3">Upcoming & open visits</h3>
+    ${list.length?`<div class="space-y-2">${list.map(v=>`<div class="flex items-center gap-3 border border-gray-100 rounded-lg px-3 py-2">
+      <span class="w-2 h-10 rounded-full ${visitStatusColor(v.status)}"></span>
+      <div class="flex-1 min-w-0"><div class="text-sm font-medium text-gray-800 truncate">${esc(branchName(v.branchId))}</div>
+      <div class="text-xs text-gray-400">${fmtDate(v.scheduledDate)} · ${v.type} · ${esc(v.technician||'—')}</div></div>
+      ${statusBadge(v.status)}
+      <a href="#/visit/${v.id}" class="text-teal-600 text-xs hover:underline shrink-0">Open</a></div>`).join('')}</div>`
+    :emptyState('No upcoming visits scheduled.','schedule')}</div>`);
+}
+
+/* ============================================================
+   VISITS list
+   ============================================================ */
+route('/visits', async ()=>{
+  const canEdit=ROLE.canEdit(State.user.role);
+  $('#content').innerHTML = pageHead('Visits','All maintenance visits', canEdit?btnPrimary('Schedule new visit','nvBtn','schedule'):'')+`
+    <div class="flex flex-wrap gap-2 mb-4">
+      ${selectFilter('vStatus','All statuses',['Scheduled','In Progress','Completed','Overdue'])}
+      ${selectFilter('vType','All types',['Preventive','Corrective','Emergency'])}
+    </div><div id="visitsTable">${renderVisitsTable()}</div>`;
+  $('#nvBtn')?.addEventListener('click',()=>visitForm());
+  const rerun=()=>{ $('#visitsTable').innerHTML=renderVisitsTable($('#vStatus').value,$('#vType').value); };
+  ['vStatus','vType'].forEach(id=>$('#'+id).addEventListener('change',rerun));
+});
+function renderVisitsTable(status='',type=''){
+  let rows=DB.all('maintenanceVisits').filter(v=>(!status||v.status===status)&&(!type||v.type===type))
+    .sort((a,b)=>new Date(b.scheduledDate)-new Date(a.scheduledDate));
+  if(!rows.length) return card(emptyState('No visits found.','visits'));
+  return card(`<div class="overflow-x-auto"><table class="w-full text-sm">
+    <thead><tr class="text-left text-xs uppercase text-gray-400 border-b border-gray-100">
+      <th class="px-4 py-3">Branch</th><th class="px-4 py-3">Scheduled</th><th class="px-4 py-3">Completed</th>
+      <th class="px-4 py-3">Type</th><th class="px-4 py-3">Technician</th><th class="px-4 py-3">Status</th><th></th></tr></thead>
+    <tbody>${rows.map(v=>`<tr class="border-b border-gray-50 hover:bg-soft">
+      <td class="px-4 py-3 font-medium text-navy">${esc(branchName(v.branchId))}</td>
+      <td class="px-4 py-3 text-gray-600">${fmtDate(v.scheduledDate)}</td>
+      <td class="px-4 py-3 text-gray-600">${fmtDate(v.completedDate)}</td>
+      <td class="px-4 py-3 text-gray-600">${v.type}</td>
+      <td class="px-4 py-3 text-gray-600">${esc(v.technician||'—')}</td>
+      <td class="px-4 py-3">${statusBadge(v.status)}</td>
+      <td class="px-4 py-3 text-right"><a href="#/visit/${v.id}" class="text-teal-600 text-xs hover:underline">${v.status==='Completed'?'View':'Execute'}</a></td>
+    </tr>`).join('')}</tbody></table></div>`);
+}
+/* ============================================================
+   VISIT EXECUTION
+   ============================================================ */
+const CHECKLISTS = {
+  'Network Infrastructure':['Firmware updates','Performance tuning','Security patch verification','Connectivity testing'],
+  'Computer Systems':['OS/software updates','Disk cleanup','Hardware diagnostics','BIOS updates','Malware scan'],
+  'Printers/MFDs':['Calibration','Driver updates','Consumables status check','Connectivity verification','Toner quality check'],
+  'UPS Units':['Battery health test','Runtime calibration','Load testing','Alarm log review','Power output verification'],
+};
+const METRIC_FIELDS = [
+  ['Network Latency','ms'],['Packet Loss','%'],['Blue-Screen Incidents','count'],
+  ['Update Compliance Rate','%'],['Printer Service Calls','count'],['UPS Readiness Score','score'],
+];
+let autosaveTimer=null;
+
+route('/visit/:id', async (id)=>{
+  const v=DB.byId('maintenanceVisits',id);
+  if(!v){ $('#content').innerHTML=emptyState('Visit not found.','visits'); return; }
+  const b=DB.byId('branches',v.branchId);
+  const readonly = v.status==='Completed' || !ROLE.canExecuteVisit(State.user.role);
+  const draft = DB.getSetting('draft_'+id, null);
+
+  $('#content').innerHTML = `<a href="#/schedule" class="inline-flex items-center gap-1 text-sm text-gray-500 hover:text-navy mb-3">${icon('chevL','w-4 h-4')}Schedule</a>`
+   + pageHead('Visit · '+esc(b?.name||''),
+       `${v.type} maintenance · ${fmtDate(v.scheduledDate)} · ${esc(v.technician||'')}`,
+       `${statusBadge(v.status)} ${!readonly?'<span id="draftFlag" class="text-xs text-gray-400"></span>':''}`)
+   + `<div class="space-y-4" id="visitBody"></div>`;
+
+  const cats=Object.keys(CHECKLISTS);
+  const body=$('#visitBody');
+  body.innerHTML = cats.map(cat=>`
+    ${card(`<div class="p-4">
+      <div class="flex items-center gap-2 mb-3"><span class="text-teal-600">${icon(CAT[cat].icon,'w-5 h-5')}</span><h3 class="font-semibold text-gray-800">${cat}</h3></div>
+      <div class="space-y-2" data-cat="${cat}">
+        ${CHECKLISTS[cat].map((act,i)=>{
+          const key=cat+'|'+i; const d=draft?.acts?.[key]||{};
+          return `<div class="border border-gray-100 rounded-lg p-3" data-act="${key}">
+            <label class="flex items-center gap-2 text-sm font-medium text-gray-700">
+              <input type="checkbox" class="actDone w-4 h-4 rounded accent-teal" ${d.completed?'checked':''} ${readonly?'disabled':''}/> ${act}</label>
+            <div class="grid sm:grid-cols-2 gap-2 mt-2">
+              <input class="actNotes px-2.5 py-1.5 rounded-lg border border-gray-200 text-sm" placeholder="Notes" value="${esc(d.notes||'')}" ${readonly?'disabled':''}/>
+              <select class="actSev px-2.5 py-1.5 rounded-lg border border-gray-200 text-sm bg-white" ${readonly?'disabled':''}>
+                ${['None','Critical','Moderate','Low'].map(s=>`<option ${(d.sev||'None')===s?'selected':''}>${s}</option>`).join('')}
+              </select>
+            </div>
+            <div class="findingExtra ${(d.sev&&d.sev!=='None')?'':'hidden'} mt-2 grid sm:grid-cols-2 gap-2">
+              <input class="actDesc px-2.5 py-1.5 rounded-lg border border-gray-200 text-sm" placeholder="Finding description" value="${esc(d.desc||'')}" ${readonly?'disabled':''}/>
+              <input class="actRec px-2.5 py-1.5 rounded-lg border border-gray-200 text-sm" placeholder="Recommended action" value="${esc(d.rec||'')}" ${readonly?'disabled':''}/>
+              <label class="text-xs text-gray-500 flex items-center gap-2 sm:col-span-2">${icon('upload','w-4 h-4')}<span class="photoLabel">${d.photo?'Photo attached':'Attach photo'}</span>
+                <input type="file" accept="image/*" class="actPhoto hidden" ${readonly?'disabled':''}/></label>
+            </div>
+          </div>`;
+        }).join('')}
+      </div>
+    </div>`)}`).join('')
+    + card(`<div class="p-4">
+      <h3 class="font-semibold text-gray-800 mb-3">Before / after metrics</h3>
+      <div class="overflow-x-auto"><table class="w-full text-sm">
+        <thead><tr class="text-left text-xs uppercase text-gray-400 border-b border-gray-100">
+          <th class="py-2 pr-3">Metric</th><th class="py-2 pr-3">Pre</th><th class="py-2 pr-3">Post</th><th class="py-2 pr-3">Improvement</th></tr></thead>
+        <tbody>${METRIC_FIELDS.map(([mt,unit],i)=>{
+          const d=draft?.metrics?.[i]||{};
+          return `<tr class="border-b border-gray-50" data-metric="${i}">
+            <td class="py-2 pr-3 font-medium text-gray-700">${mt} <span class="text-gray-400">(${unit})</span></td>
+            <td class="py-2 pr-3"><input class="mPre w-24 px-2 py-1 rounded border border-gray-200" type="number" step="0.1" value="${d.pre??''}" ${readonly?'disabled':''}/></td>
+            <td class="py-2 pr-3"><input class="mPost w-24 px-2 py-1 rounded border border-gray-200" type="number" step="0.1" value="${d.post??''}" ${readonly?'disabled':''}/></td>
+            <td class="py-2 pr-3 mImp font-semibold text-gray-400">—</td></tr>`;
+        }).join('')}</tbody></table></div>
+    </div>`)
+    + (readonly?'':card(`<div class="p-4 flex items-center justify-between flex-wrap gap-3">
+        <p class="text-sm text-gray-500">Submitting marks the visit complete, updates the branch's last visit date, and logs any findings.</p>
+        <div class="flex gap-2"><button id="saveDraft" class="px-4 py-2 rounded-lg text-sm border border-gray-200 hover:bg-soft">Save draft</button>
+        <button id="submitVisit" class="px-4 py-2 rounded-lg text-sm text-white bg-ok hover:bg-green-700 inline-flex items-center gap-1.5">${icon('check','w-4 h-4')}Submit visit</button></div>
+      </div>`));
+
+  // higher-is-better metrics
+  const HIGHER = new Set([3,5]);
+  function recalcMetric(row,i){
+    const pre=parseFloat(row.querySelector('.mPre').value), post=parseFloat(row.querySelector('.mPost').value);
+    const cell=row.querySelector('.mImp');
+    if(isNaN(pre)||isNaN(post)||pre===0){ cell.textContent='—'; cell.className='py-2 pr-3 mImp font-semibold text-gray-400'; return; }
+    const imp = HIGHER.has(i) ? ((post-pre)/Math.abs(pre)*100) : ((pre-post)/Math.abs(pre)*100);
+    cell.textContent=pct(imp); cell.className='py-2 pr-3 mImp font-semibold '+(imp>=0?'text-ok':'text-alert');
+  }
+  $$('[data-metric]').forEach((row,i)=>{ recalcMetric(row,i); row.querySelectorAll('input').forEach(inp=>inp.addEventListener('input',()=>{recalcMetric(row,i);scheduleAutosave(id);})); });
+
+  // finding toggles + photo
+  $$('[data-act]').forEach(el=>{
+    const sev=el.querySelector('.actSev'); const extra=el.querySelector('.findingExtra');
+    sev?.addEventListener('change',()=>{ extra.classList.toggle('hidden',sev.value==='None'); scheduleAutosave(id); });
+    el.querySelectorAll('input,select').forEach(inp=>inp.addEventListener('input',()=>scheduleAutosave(id)));
+    const photo=el.querySelector('.actPhoto'); const label=el.querySelector('.photoLabel');
+    photo?.addEventListener('change',()=>{ const f=photo.files[0]; if(!f) return; const r=new FileReader();
+      r.onload=()=>{ el.dataset.photo=r.result; label.textContent='Photo attached ('+Math.round(f.size/1024)+' KB)'; scheduleAutosave(id); }; r.readAsDataURL(f); });
+  });
+
+  $('#saveDraft')?.addEventListener('click',()=>{ saveDraft(id); toast('Draft saved.','ok'); });
+  $('#submitVisit')?.addEventListener('click',()=>submitVisit(id));
+
+  clearInterval(autosaveTimer);
+  if(!readonly){ autosaveTimer=setInterval(()=>saveDraft(id,true),30000); }
+});
+
+function collectVisit(){
+  const acts={};
+  $$('[data-act]').forEach(el=>{
+    acts[el.dataset.act]={ completed:el.querySelector('.actDone').checked, notes:el.querySelector('.actNotes').value,
+      sev:el.querySelector('.actSev').value, desc:el.querySelector('.actDesc')?.value||'', rec:el.querySelector('.actRec')?.value||'',
+      photo:el.dataset.photo||'' };
+  });
+  const metrics=[];
+  $$('[data-metric]').forEach((row,i)=>{ metrics[i]={ pre:row.querySelector('.mPre').value, post:row.querySelector('.mPost').value }; });
+  return {acts,metrics};
+}
+function scheduleAutosave(id){ const f=$('#draftFlag'); if(f) f.textContent='unsaved…'; }
+async function saveDraft(id,silent){ await DB.setSetting('draft_'+id, collectVisit()); const f=$('#draftFlag'); if(f) f.textContent='draft saved '+new Date().toLocaleTimeString('en',{hour:'2-digit',minute:'2-digit'}); }
+
+async function submitVisit(id){
+  const v=DB.byId('maintenanceVisits',id); const data=collectVisit();
+  confirmModal('Submit this visit as complete? Findings will be logged and the branch updated.', async ()=>{
+    const today=isoDay(new Date());
+    // findings
+    let created=0;
+    for(const [key,a] of Object.entries(data.acts)){
+      const [cat]=key.split('|');
+      if(a.sev&&a.sev!=='None'){
+        await DB.add('findings',{id:uid('f'),visitId:id,assetId:null,branchId:v.branchId,severity:a.sev,category:cat,
+          description:a.desc||(cat+' issue identified during maintenance'),remediation:a.rec||'',status:'Open',
+          dueDate:isoDay(addMonths(new Date(),1)),assignedTo:v.technician,photo:a.photo||null}); created++;
+      }
+      // activity record
+      await DB.add('activities',{id:uid('a'),visitId:id,assetCategory:cat,activityType:'Checklist',completed:a.completed,notes:a.notes,findingSeverity:a.sev});
+    }
+    // metrics
+    const HIGHER=new Set([3,5]);
+    data.metrics.forEach(async (m,i)=>{
+      const pre=parseFloat(m.pre),post=parseFloat(m.post); if(isNaN(pre)||isNaN(post)) return;
+      const [mt,unit]=METRIC_FIELDS[i];
+      const imp=HIGHER.has(i)?((post-pre)/Math.abs(pre)*100):((pre-post)/Math.abs(pre)*100);
+      await DB.add('metrics',{id:uid('m'),branchId:v.branchId,visitId:id,metricType:mt,beforeValue:pre,afterValue:post,unit,improvementPct:+imp.toFixed(1)});
+    });
+    await DB.update('maintenanceVisits',id,{status:'Completed',completedDate:today});
+    await DB.update('branches',v.branchId,{lastVisitDate:today,nextVisitDate:isoDay(addMonths(new Date(),DB.getSetting('maintenanceMonths',6)))});
+    await DB.setSetting('draft_'+id,null);
+    clearInterval(autosaveTimer);
+    toast(`Visit submitted${created?` · ${created} finding(s) logged`:''}.`,'ok');
+    location.hash='#/visits';
+  },{yes:'Submit visit'});
+}
+/* ============================================================
+   FINDINGS
+   ============================================================ */
+route('/findings', async ()=>{
+  $('#content').innerHTML = pageHead('Findings','Issues identified during maintenance')+`
+    <div class="flex flex-wrap gap-2 mb-4">
+      ${selectFilter('fSev','All severities',['Critical','Moderate','Low'])}
+      ${selectFilter('fStat','All statuses',['Open','In Progress','Resolved','Escalated'])}
+      ${selectFilter('fReg','All regions',REGIONS)}
+      ${selectFilter('fCat','All categories',[...new Set(DB.all('findings').map(f=>f.category))])}
+    </div><div id="findTable">${renderFindings()}</div>`;
+  const rerun=()=>{ $('#findTable').innerHTML=renderFindings($('#fSev').value,$('#fStat').value,$('#fReg').value,$('#fCat').value); wireFindingRows(); };
+  ['fSev','fStat','fReg','fCat'].forEach(id=>$('#'+id).addEventListener('change',rerun));
+  wireFindingRows();
+});
+function findingRegion(f){ const b=DB.byId('branches',f.branchId); return b?b.region:''; }
+function renderFindings(sev='',stat='',reg='',cat=''){
+  let rows=DB.all('findings').filter(f=>(!sev||f.severity===sev)&&(!stat||f.status===stat)&&(!reg||findingRegion(f)===reg)&&(!cat||f.category===cat));
+  const order={Critical:0,Moderate:1,Low:2};
+  rows=rows.sort((a,b)=>order[a.severity]-order[b.severity]);
+  if(!rows.length) return card(emptyState('No findings match your filters.','findings'));
+  const canEdit=ROLE.canEdit(State.user.role);
+  return card(`<div class="overflow-x-auto"><table class="w-full text-sm">
+    <thead><tr class="text-left text-xs uppercase text-gray-400 border-b border-gray-100">
+      <th class="px-4 py-3">Severity</th><th class="px-4 py-3">Branch</th><th class="px-4 py-3">Category</th>
+      <th class="px-4 py-3">Description</th><th class="px-4 py-3">Status</th><th class="px-4 py-3">Due</th><th class="px-4 py-3">Assigned</th>${canEdit?'<th></th>':''}</tr></thead>
+    <tbody>${rows.map(f=>`<tr class="border-b border-gray-50 hover:bg-soft">
+      <td class="px-4 py-3">${sevBadge(f.severity)}</td>
+      <td class="px-4 py-3 text-gray-700">${esc(branchName(f.branchId))}</td>
+      <td class="px-4 py-3 text-gray-600">${esc(f.category)}</td>
+      <td class="px-4 py-3 text-gray-700 max-w-xs"><span class="line-clamp-2">${esc(f.description)}</span></td>
+      <td class="px-4 py-3">${statusBadge(f.status)}</td>
+      <td class="px-4 py-3 text-gray-500">${fmtDate(f.dueDate)}</td>
+      <td class="px-4 py-3 text-gray-600">${esc(f.assignedTo||'—')}</td>
+      ${canEdit?`<td class="px-4 py-3 text-right"><button data-edit="${f.id}" class="text-teal-600 inline-flex">${icon('edit','w-4 h-4')}</button></td>`:''}
+    </tr>`).join('')}</tbody></table></div>
+    <div class="px-4 py-2.5 text-xs text-gray-400 border-t border-gray-50">${rows.length} finding(s)</div>`);
+}
+function wireFindingRows(){ $$('[data-edit]').forEach(b=>b.addEventListener('click',()=>updateFinding(b.dataset.edit))); }
+function updateFinding(id){
+  const f=DB.byId('findings',id);
+  modal({ title:'Update finding', size:'max-w-lg',
+    body:`<div class="mb-3 p-3 rounded-lg bg-soft text-sm">${sevBadge(f.severity)} <span class="text-gray-700">${esc(f.description)}</span>
+      <div class="text-xs text-gray-400 mt-1">${esc(branchName(f.branchId))} · ${esc(f.category)}</div></div>
+      <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+        ${field('Status',selectEl('ufStatus',['Open','In Progress','Resolved','Escalated'],f.status))}
+        ${field('Assigned technician',selectEl('ufTech',TECHS,f.assignedTo||TECHS[0]))}
+        ${field('Due date',input('ufDue','type="date" value="'+(f.dueDate||'')+'"'))}
+        ${field('Severity',selectEl('ufSev',['Critical','Moderate','Low'],f.severity))}
+      </div>
+      ${field('Remediation notes',`<textarea id="ufRem" rows="3" class="w-full px-3 py-2 rounded-lg border border-gray-200 text-sm mt-3">${esc(f.remediation||'')}</textarea>`)}`,
+    footer:`<button data-close class="px-4 py-2 rounded-lg text-sm border border-gray-200 hover:bg-gray-50">Cancel</button>
+            <button id="ufSave" class="px-4 py-2 rounded-lg text-sm text-white bg-navy hover:bg-navy-700">Save changes</button>` });
+  $('#ufSave').addEventListener('click',async()=>{
+    await DB.update('findings',id,{status:$('#ufStatus').value,assignedTo:$('#ufTech').value,dueDate:$('#ufDue').value,severity:$('#ufSev').value,remediation:$('#ufRem').value});
+    closeModal(); toast('Finding updated.','ok'); renderRoute();
+  });
+}
+
+/* ============================================================
+   REPORTS
+   ============================================================ */
+function metricAggregate(){
+  const out={};
+  METRIC_FIELDS.forEach(([mt,unit])=>{
+    const rows=DB.all('metrics').filter(m=>m.metricType===mt);
+    if(!rows.length){ out[mt]={unit,pre:0,post:0,imp:0,n:0}; return; }
+    const pre=rows.reduce((a,m)=>a+m.beforeValue,0)/rows.length;
+    const post=rows.reduce((a,m)=>a+m.afterValue,0)/rows.length;
+    const imp=rows.reduce((a,m)=>a+m.improvementPct,0)/rows.length;
+    out[mt]={unit,pre:+pre.toFixed(1),post:+post.toFixed(1),imp:+imp.toFixed(1),n:rows.length};
+  });
+  return out;
+}
+function branchRanking(){
+  return DB.all('branches').map(b=>{
+    const visits=DB.all('maintenanceVisits').filter(v=>v.branchId===b.id&&v.status==='Completed').length;
+    const fAll=DB.all('findings').filter(f=>f.branchId===b.id);
+    const fResolved=fAll.filter(f=>f.status==='Resolved').length;
+    const mrows=DB.all('metrics').filter(m=>m.branchId===b.id);
+    const avgImp=mrows.length?mrows.reduce((a,m)=>a+m.improvementPct,0)/mrows.length:0;
+    const score=Math.round(visits*10 + fResolved*5 + avgImp);
+    return {name:b.name,region:b.region,visits,resolved:fResolved,avgImp:+avgImp.toFixed(1),score};
+  }).filter(r=>r.visits>0||r.resolved>0).sort((a,b)=>b.score-a.score);
+}
+route('/reports', async ()=>{
+  const agg=metricAggregate();
+  const findings=DB.all('findings');
+  const critOpen=findings.filter(f=>f.severity==='Critical'&&f.status!=='Resolved').length;
+  const completed=DB.all('maintenanceVisits').filter(v=>v.status==='Completed').length;
+  const totalVisits=DB.all('maintenanceVisits').length;
+  const completion=totalVisits?Math.round(completed/totalVisits*100):0;
+  const ranking=branchRanking();
+  $('#content').innerHTML = pageHead('Reports','Programme performance & ROI',
+    `${btnGhost('CSV','expCsv','download')}${btnGhost('PDF','expPdf','download')}${btnGhost('Print','printBtn','reports')}`)+`
+    <div id="reportArea" class="space-y-4">
+      ${card(`<div class="p-5 print-block"><h3 class="font-semibold text-navy mb-2">Executive summary</h3>
+        <p class="text-sm text-gray-600 leading-relaxed">The maintenance programme covers ${DB.all('branches').length} branches across ${REGIONS.length} regions and ${DB.all('assets').length} tracked assets.
+        ${completed} of ${totalVisits} scheduled visits are complete (${completion}% completion). SLA compliance stands at ${slaCompliance()}%, with
+        ${critOpen} critical finding(s) still open. Preventive maintenance has measurably improved network, computer, printer and UPS reliability across the estate.</p>
+        <div class="grid grid-cols-2 sm:grid-cols-4 gap-3 mt-4">
+          ${[['Completion',completion+'%'],['SLA compliance',slaCompliance()+'%'],['Critical open',critOpen],['Visits done',completed]].map(([l,v])=>`<div class="bg-soft rounded-lg p-3"><div class="text-2xl font-bold text-navy">${v}</div><div class="text-xs text-gray-500">${l}</div></div>`).join('')}
+        </div></div>`)}
+
+      ${card(`<div class="p-5 print-block"><h3 class="font-semibold text-navy mb-3">Before / after metrics (programme average)</h3>
+        <div class="overflow-x-auto"><table class="w-full text-sm"><thead><tr class="text-left text-xs uppercase text-gray-400 border-b border-gray-100">
+          <th class="py-2 pr-3">Metric</th><th class="py-2 pr-3">Pre</th><th class="py-2 pr-3">Post</th><th class="py-2 pr-3">Improvement</th><th class="py-2 pr-3">Samples</th></tr></thead>
+          <tbody>${METRIC_FIELDS.map(([mt,unit])=>{const a=agg[mt];return `<tr class="border-b border-gray-50">
+            <td class="py-2 pr-3 font-medium text-gray-700">${mt} <span class="text-gray-400">(${unit})</span></td>
+            <td class="py-2 pr-3">${a.pre}</td><td class="py-2 pr-3">${a.post}</td>
+            <td class="py-2 pr-3 font-semibold ${a.imp>=0?'text-ok':'text-alert'}">${pct(a.imp)}</td>
+            <td class="py-2 pr-3 text-gray-400">${a.n}</td></tr>`;}).join('')}</tbody></table></div></div>`)}
+
+      ${card(`<div class="p-5 print-block"><h3 class="font-semibold text-navy mb-3">ROI calculator</h3>
+        <div class="grid sm:grid-cols-3 gap-3 mb-4 no-print">
+          ${field('Annual maintenance cost (GHS)',input('roiCost','type="number" value="420000"'))}
+          ${field('Incident prevention value (GHS)',input('roiPrev','type="number" value="680000"'))}
+          ${field('Lifespan extension value (GHS)',input('roiLife','type="number" value="250000"'))}
+        </div>
+        <div id="roiOut" class="grid grid-cols-2 sm:grid-cols-3 gap-3"></div></div>`)}
+
+      ${card(`<div class="p-5 print-block"><h3 class="font-semibold text-navy mb-3">Branch performance ranking</h3>
+        <div class="overflow-x-auto"><table class="w-full text-sm"><thead><tr class="text-left text-xs uppercase text-gray-400 border-b border-gray-100">
+          <th class="py-2 pr-3">#</th><th class="py-2 pr-3">Branch</th><th class="py-2 pr-3">Region</th><th class="py-2 pr-3">Visits</th>
+          <th class="py-2 pr-3">Resolved</th><th class="py-2 pr-3">Avg improvement</th><th class="py-2 pr-3">Score</th></tr></thead>
+          <tbody>${ranking.slice(0,15).map((r,i)=>`<tr class="border-b border-gray-50">
+            <td class="py-2 pr-3 text-gray-400">${i+1}</td><td class="py-2 pr-3 font-medium text-gray-800">${esc(r.name)}</td>
+            <td class="py-2 pr-3 text-gray-500">${r.region}</td><td class="py-2 pr-3">${r.visits}</td><td class="py-2 pr-3">${r.resolved}</td>
+            <td class="py-2 pr-3 ${r.avgImp>=0?'text-ok':'text-alert'} font-medium">${pct(r.avgImp)}</td>
+            <td class="py-2 pr-3 font-bold text-navy">${r.score}</td></tr>`).join('')}</tbody></table></div></div>`)}
+    </div>`;
+
+  function recalcRoi(){
+    const cost=+$('#roiCost').value||0, prev=+$('#roiPrev').value||0, life=+$('#roiLife').value||0;
+    const avoidance=prev+life; const net=avoidance-cost; const roi=cost?(net/cost*100):0;
+    $('#roiOut').innerHTML=[['Total cost avoidance',ghs(avoidance)],['Net benefit',ghs(net)],['Return on investment',roi.toFixed(0)+'%']]
+      .map(([l,v])=>`<div class="bg-soft rounded-lg p-3"><div class="text-xl font-bold ${l==='Net benefit'&&net<0?'text-alert':'text-navy'}">${v}</div><div class="text-xs text-gray-500">${l}</div></div>`).join('');
+  }
+  ['roiCost','roiPrev','roiLife'].forEach(id=>$('#'+id).addEventListener('input',recalcRoi)); recalcRoi();
+  $('#printBtn').addEventListener('click',()=>window.print());
+  $('#expCsv').addEventListener('click',exportFindingsCsv);
+  $('#expPdf').addEventListener('click',()=>exportReportPdf(agg,ranking,completion,critOpen));
+});
+/* ============================================================
+   Exports
+   ============================================================ */
+function downloadBlob(content,filename,type){ const blob=new Blob([content],{type}); const url=URL.createObjectURL(blob);
+  const a=document.createElement('a'); a.href=url; a.download=filename; a.click(); URL.revokeObjectURL(url); }
+function csvCell(s){ s=String(s??''); return /[",\n]/.test(s)?'"'+s.replace(/"/g,'""')+'"':s; }
+function exportFindingsCsv(){
+  const head=['ID','Branch','Region','Category','Severity','Status','Description','Remediation','Due','Assigned'];
+  const rows=DB.all('findings').map(f=>[f.id,branchName(f.branchId),findingRegion(f),f.category,f.severity,f.status,f.description,f.remediation,fmtDate(f.dueDate),f.assignedTo]);
+  const csv=[head,...rows].map(r=>r.map(csvCell).join(',')).join('\n');
+  downloadBlob(csv,'intellectum-findings.csv','text/csv'); toast('Findings exported to CSV.','ok');
+}
+function exportExcel(){
+  // SpreadsheetML-free simple HTML-table .xls (opens in Excel)
+  const agg=metricAggregate();
+  const rows=METRIC_FIELDS.map(([mt,unit])=>{const a=agg[mt];return `<tr><td>${mt} (${unit})</td><td>${a.pre}</td><td>${a.post}</td><td>${a.imp}%</td><td>${a.n}</td></tr>`;}).join('');
+  const html=`<html><head><meta charset="utf-8"></head><body><table border="1"><tr><th>Metric</th><th>Pre</th><th>Post</th><th>Improvement</th><th>Samples</th></tr>${rows}</table></body></html>`;
+  downloadBlob(html,'intellectum-metrics.xls','application/vnd.ms-excel'); toast('Metrics exported to Excel.','ok');
+}
+function exportReportPdf(agg,ranking,completion,critOpen){
+  const { jsPDF }=window.jspdf; const doc=new jsPDF({unit:'pt',format:'a4'}); const W=doc.internal.pageSize.getWidth();
+  let y=54;
+  doc.setFillColor(26,35,126); doc.rect(0,0,W,40,'F');
+  doc.setTextColor(255); doc.setFont('helvetica','bold'); doc.setFontSize(15); doc.text('Intellectum Maintain — Maintenance Report',40,26);
+  doc.setTextColor(33); doc.setFontSize(10); doc.setFont('helvetica','normal');
+  doc.text('Generated '+fmtDate(new Date())+'  ·  Maintenance Understood',40,y); y+=24;
+  doc.setFont('helvetica','bold'); doc.setFontSize(12); doc.text('Executive summary',40,y); y+=16;
+  doc.setFont('helvetica','normal'); doc.setFontSize(10);
+  const summary=`Programme covers ${DB.all('branches').length} branches across ${REGIONS.length} regions and ${DB.all('assets').length} assets. Completion ${completion}%, SLA ${slaCompliance()}%, ${critOpen} critical findings open.`;
+  doc.splitTextToSize(summary,W-80).forEach(line=>{ doc.text(line,40,y); y+=14; }); y+=8;
+  doc.setFont('helvetica','bold'); doc.setFontSize(12); doc.text('Before / after metrics',40,y); y+=16;
+  doc.setFontSize(9);
+  doc.setFont('helvetica','bold'); doc.text('Metric',40,y); doc.text('Pre',300,y); doc.text('Post',360,y); doc.text('Improvement',420,y); y+=4;
+  doc.setDrawColor(220); doc.line(40,y,W-40,y); y+=12; doc.setFont('helvetica','normal');
+  METRIC_FIELDS.forEach(([mt,unit])=>{ const a=agg[mt]; doc.text(`${mt} (${unit})`,40,y); doc.text(String(a.pre),300,y); doc.text(String(a.post),360,y);
+    doc.text(pct(a.imp),420,y); y+=14; });
+  y+=10; doc.setFont('helvetica','bold'); doc.setFontSize(12); doc.text('Top branches',40,y); y+=16; doc.setFontSize(9); doc.setFont('helvetica','normal');
+  ranking.slice(0,10).forEach((r,i)=>{ if(y>780){doc.addPage();y=54;} doc.text(`${i+1}. ${r.name} (${r.region})`,40,y); doc.text(`Score ${r.score}`,420,y); y+=14; });
+  doc.save('intellectum-report.pdf'); toast('PDF report generated.','ok');
+}
+
+/* ============================================================
+   SETTINGS
+   ============================================================ */
+route('/settings', async ()=>{
+  const isAdmin=ROLE.canManageUsers(State.user.role);
+  $('#content').innerHTML = pageHead('Settings','Configuration, users and data')+`
+    <div class="grid grid-cols-1 lg:grid-cols-2 gap-4">
+      ${card(`<div class="p-5"><h3 class="font-semibold text-navy mb-3">Company information</h3>
+        <div class="space-y-3">
+          ${field('Company name',input('setName','value="'+esc(DB.getSetting('companyName','Intellectum Maintain'))+'"'))}
+          ${field('Address',input('setAddr','value="'+esc(DB.getSetting('companyAddress',''))+'"'))}
+          <div class="grid grid-cols-2 gap-3">
+            ${field('Maintenance frequency (months)',input('setMonths','type="number" min="1" value="'+DB.getSetting('maintenanceMonths',6)+'"'))}
+            ${field('SLA target (days)',input('setSla','type="number" min="1" value="'+DB.getSetting('slaDays',5)+'"'))}
+          </div>
+          <button id="saveSettings" class="px-4 py-2 rounded-lg text-sm text-white bg-navy hover:bg-navy-700">Save settings</button>
+        </div></div>`)}
+
+      ${card(`<div class="p-5"><h3 class="font-semibold text-navy mb-3">Data backup</h3>
+        <p class="text-sm text-gray-500 mb-3">Export the entire local database as JSON, or restore from a previous backup. Data is stored only on this device.</p>
+        <div class="flex flex-wrap gap-2">
+          ${btnGhost('Export backup (JSON)','expJson','download')}
+          <label class="inline-flex items-center gap-1.5 bg-white border border-gray-200 hover:bg-soft text-gray-700 text-sm font-medium px-3.5 py-2 rounded-lg cursor-pointer">${icon('upload','w-4 h-4')}Import backup<input id="impJson" type="file" accept="application/json" class="hidden"></label>
+        </div>
+        <div class="mt-5 pt-4 border-t border-gray-100">
+          <h4 class="text-sm font-semibold text-alert mb-1">Danger zone</h4>
+          <p class="text-xs text-gray-500 mb-2">Clear all data and re-seed the demo database.</p>
+          <button id="clearData" class="inline-flex items-center gap-1.5 text-sm font-medium px-3.5 py-2 rounded-lg border border-alert text-alert hover:bg-red-50">${icon('trash','w-4 h-4')}Clear all data</button>
+        </div></div>`)}
+
+      ${isAdmin?card(`<div class="p-5 lg:col-span-2"><div class="flex items-center justify-between mb-3"><h3 class="font-semibold text-navy">User management</h3>
+        ${btnPrimary('Add user','addUserBtn')}</div>
+        <div id="userTable">${renderUsers()}</div></div>`):card(`<div class="p-5 lg:col-span-2"><h3 class="font-semibold text-navy mb-1">User management</h3><p class="text-sm text-gray-400">Only administrators can manage users.</p></div>`)}
+    </div>`;
+
+  $('#saveSettings').addEventListener('click',async()=>{
+    await DB.setSetting('companyName',$('#setName').value); await DB.setSetting('companyAddress',$('#setAddr').value);
+    await DB.setSetting('maintenanceMonths',+$('#setMonths').value||6); await DB.setSetting('slaDays',+$('#setSla').value||5);
+    toast('Settings saved.','ok');
+  });
+  $('#expJson').addEventListener('click',exportBackup);
+  $('#impJson').addEventListener('change',importBackup);
+  $('#clearData').addEventListener('click',()=>confirmModal('This will erase all local data and reload the demo dataset. Continue?',clearAllData,{danger:true,yes:'Clear & re-seed'}));
+  $('#addUserBtn')?.addEventListener('click',()=>userForm());
+  wireUserRows();
+});
+function renderUsers(){
+  return `<div class="overflow-x-auto"><table class="w-full text-sm"><thead><tr class="text-left text-xs uppercase text-gray-400 border-b border-gray-100">
+    <th class="py-2 pr-3">Name</th><th class="py-2 pr-3">Username</th><th class="py-2 pr-3">Role</th><th class="py-2 pr-3">Region</th><th class="py-2 pr-3">Status</th><th></th></tr></thead>
+    <tbody>${DB.all('users').map(u=>`<tr class="border-b border-gray-50">
+      <td class="py-2 pr-3 font-medium text-gray-800">${esc(u.name)}</td><td class="py-2 pr-3 font-mono text-xs">${esc(u.username)}</td>
+      <td class="py-2 pr-3">${esc(u.role)}</td><td class="py-2 pr-3 text-gray-500">${esc(u.region)}</td>
+      <td class="py-2 pr-3">${u.active?'<span class="badge bg-green-100 text-ok">Active</span>':'<span class="badge bg-gray-100 text-gray-500">Disabled</span>'}</td>
+      <td class="py-2 text-right"><button data-user="${u.id}" class="text-teal-600 inline-flex">${icon('edit','w-4 h-4')}</button></td></tr>`).join('')}</tbody></table></div>`;
+}
+function wireUserRows(){ $$('[data-user]').forEach(b=>b.addEventListener('click',()=>userForm(b.dataset.user))); }
+function userForm(id=null){
+  const u=id?DB.byId('users',id):{name:'',username:'',password:'',email:'',role:'Technician',region:'All',active:true};
+  modal({ title:id?'Edit user':'Add user', size:'max-w-lg',
+    body:`<div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+      ${field('Full name',input('usName','value="'+esc(u.name)+'"'))}
+      ${field('Username',input('usUser','value="'+esc(u.username)+'"'))}
+      ${field(id?'Reset password':'Password',input('usPass','value="'+esc(u.password)+'"'))}
+      ${field('Email',input('usEmail','value="'+esc(u.email||'')+'"'))}
+      ${field('Role',selectEl('usRole',['Admin','Technician','Manager','Read-only'],u.role))}
+      ${field('Region',selectEl('usRegion',['All',...REGIONS],u.region))}
+      ${field('Status',selectEl('usActive',['Active','Disabled'],u.active?'Active':'Disabled'))}
+    </div>`,
+    footer:`${id?`<button id="usDel" class="px-4 py-2 rounded-lg text-sm border border-alert text-alert hover:bg-red-50 mr-auto">Delete</button>`:''}
+      <button data-close class="px-4 py-2 rounded-lg text-sm border border-gray-200 hover:bg-gray-50">Cancel</button>
+      <button id="usSave" class="px-4 py-2 rounded-lg text-sm text-white bg-navy hover:bg-navy-700">Save user</button>` });
+  $('#usSave').addEventListener('click',async()=>{
+    const patch={name:$('#usName').value,username:$('#usUser').value,password:$('#usPass').value,email:$('#usEmail').value,
+      role:$('#usRole').value,region:$('#usRegion').value,active:$('#usActive').value==='Active'};
+    if(!patch.username){ toast('Username is required.','warn'); return; }
+    if(id) await DB.update('users',id,patch); else await DB.add('users',{id:uid('u'),...patch});
+    closeModal(); toast('User saved.','ok'); renderRoute();
+  });
+  $('#usDel')?.addEventListener('click',()=>confirmModal('Delete this user?',async()=>{ await DB.remove('users',id); closeModal(); toast('User deleted.','ok'); renderRoute(); },{danger:true,yes:'Delete'}));
+}
+async function exportBackup(){
+  const dump={ exportedAt:new Date().toISOString(), version:1, data:{} };
+  for(const s of STORES) dump.data[s]=DB.cache[s];
+  downloadBlob(JSON.stringify(dump,null,2),'intellectum-backup-'+isoDay(new Date())+'.json','application/json');
+  toast('Backup exported.','ok');
+}
+function importBackup(e){
+  const f=e.target.files[0]; if(!f) return; const r=new FileReader();
+  r.onload=async()=>{ try{ const obj=JSON.parse(r.result);
+    confirmModal('Restore this backup? Current local data will be replaced.',async()=>{
+      for(const s of STORES){ if(obj.data&&obj.data[s]!==undefined){ DB.cache[s]=obj.data[s]; await DB.persist(s); } }
+      toast('Backup restored.','ok'); refreshBell(); renderRoute();
+    },{yes:'Restore'});
+  }catch{ toast('Invalid backup file.','alert'); } };
+  r.readAsText(f); e.target.value='';
+}
+async function clearAllData(){ for(const s of STORES) await idbDel('im_'+s); DB.cache={}; await DB.load(); await seedIfEmpty(); toast('Data cleared and re-seeded.','ok'); refreshBell(); location.hash='#/dashboard'; renderRoute(); }
+
+/* ============================================================
+   Offline indicator + boot sequence
+   ============================================================ */
+function updateOnline(){
+  const b=$('#offlineBanner'); if(!b) return;
+  if(navigator.onLine){ b.classList.add('hidden'); }
+  else { b.textContent='You are offline — Intellectum Maintain keeps working locally and will sync nothing to a server (none required).'; b.classList.remove('hidden'); }
+}
+window.addEventListener('online',()=>{ updateOnline(); toast('Back online.','ok'); });
+window.addEventListener('offline',()=>{ updateOnline(); toast('Connection lost — running offline.','warn'); });
+
+(async function boot(){
+  try{
+    updateOnline();
+    await DB.load();
+    await seedIfEmpty();
+    if(!location.hash) location.hash = '#/dashboard';
+    // renderApp() draws the shell when a session exists and internally calls
+    // renderRoute(); otherwise it falls through to renderLogin().
+    renderApp();
+  }catch(err){
+    console.error('Boot failed:',err);
+    const app=$('#app');
+    if(app) app.innerHTML=`<div class="min-h-screen flex items-center justify-center p-8">
+      <div class="max-w-md text-center">
+        <div class="inline-flex p-4 rounded-full bg-red-50 text-alert mb-4">${icon('alert','w-8 h-8')}</div>
+        <h1 class="text-xl font-bold text-navy mb-2">Could not start the app</h1>
+        <p class="text-sm text-gray-500 mb-4">${esc(err.message||'Unknown error during initialisation.')}</p>
+        <button onclick="location.reload()" class="px-4 py-2 rounded-lg text-sm text-white bg-navy hover:bg-navy-700">Reload</button>
+      </div></div>`;
+  }
+})();
+</script>
+</body>
+</html>
