@@ -218,6 +218,8 @@ const GH_FIRST=['Kwame','Ama','Yaw','Akua','Kofi','Abena','Kojo','Adwoa','Kwaben
 const GH_LAST=['Mensah','Owusu','Boateng','Asante','Agyeman','Appiah','Darko','Adjei','Osei','Annan','Quartey','Tetteh','Addo','Frimpong','Yeboah'];
 function person(){ return pick(GH_FIRST)+' '+pick(GH_LAST); }
 const TECHS=['Yaw Boateng','Esi Quartey','Kofi Darko','Adwoa Mensah','Kwabena Osei'];
+/* Live technician list — editable in Settings, falls back to the seed defaults. */
+function techList(){ const t=DB.getSetting('technicians',null); return (Array.isArray(t)&&t.length)?t:TECHS; }
 
 /* ---------- Asset catalogues ---------- */
 const CAT = {
@@ -343,7 +345,7 @@ async function seedIfEmpty(){
   // Settings defaults
   DB.cache.settings = {
     companyName:'Intellectum Maintain', companyAddress:'Ridge, Accra, Ghana',
-    maintenanceMonths:6, slaDays:5, currency:'GHS',
+    maintenanceMonths:6, slaDays:5, currency:'GHS', technicians:[...TECHS],
   };
   await DB.persist('settings');
 
@@ -831,26 +833,37 @@ function renderBranchTable(region='',type='',q=''){
       </tr>`;}).join('')}</tbody></table></div>
     <div class="px-4 py-2.5 text-xs text-gray-400 border-t border-gray-50">${rows.length} branch(es)</div>`);
 }
-function branchForm(){
-  modal({ title:'Add branch',
+function branchForm(id=null){
+  const b=id?DB.byId('branches',id):{name:'',region:REGIONS[0],type:'Main',contact:'',phone:'',address:''};
+  modal({ title:id?'Edit branch':'Add branch',
     body:`<div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
-      ${field('Branch name',input('bfName','placeholder="e.g. Sunyani Main"'))}
-      ${field('Region',selectEl('bfRegion',REGIONS))}
-      ${field('Type',selectEl('bfType',['Main','AG','DVLA']))}
-      ${field('Contact person',input('bfContact'))}
-      ${field('Phone',input('bfPhone','placeholder="+233 …"'))}
-      ${field('Address',input('bfAddress'))}
+      ${field('Branch name',input('bfName','placeholder="e.g. Sunyani Main" value="'+esc(b.name)+'"'))}
+      ${field('Region',selectEl('bfRegion',REGIONS,b.region))}
+      ${field('Type',selectEl('bfType',['Main','AG','DVLA'],b.type))}
+      ${field('Contact person',input('bfContact','value="'+esc(b.contact||'')+'"'))}
+      ${field('Phone',input('bfPhone','placeholder="+233 …" value="'+esc(b.phone||'')+'"'))}
+      ${field('Address',input('bfAddress','value="'+esc(b.address||'')+'"'))}
     </div>`,
     footer:`<button data-close class="px-4 py-2 rounded-lg text-sm border border-gray-200 hover:bg-gray-50">Cancel</button>
             <button id="bfSave" class="px-4 py-2 rounded-lg text-sm text-white bg-navy hover:bg-navy-700">Save branch</button>` });
   $('#bfSave').addEventListener('click',async()=>{
     const name=$('#bfName').value.trim(); if(!name){ toast('Branch name is required.','warn'); return; }
-    const today=new Date();
-    await DB.add('branches',{id:uid('b'),name,region:$('#bfRegion').value,type:$('#bfType').value,
-      address:$('#bfAddress').value,contact:$('#bfContact').value,phone:$('#bfPhone').value,status:'Active',
-      lastVisitDate:null,nextVisitDate:isoDay(addMonths(today,DB.getSetting('maintenanceMonths',6)))});
-    closeModal(); toast('Branch added.','ok'); renderRoute();
+    const patch={name,region:$('#bfRegion').value,type:$('#bfType').value,
+      address:$('#bfAddress').value,contact:$('#bfContact').value,phone:$('#bfPhone').value};
+    if(id){ await DB.update('branches',id,patch); closeModal(); toast('Branch updated.','ok'); renderRoute(); }
+    else {
+      const today=new Date();
+      await DB.add('branches',{id:uid('b'),...patch,status:'Active',
+        lastVisitDate:null,nextVisitDate:isoDay(addMonths(today,DB.getSetting('maintenanceMonths',6)))});
+      closeModal(); toast('Branch added.','ok'); renderRoute();
+    }
   });
+}
+async function deleteBranch(id){
+  for(const a of DB.all('assets').filter(x=>x.branchId===id)) await DB.remove('assets',a.id);
+  for(const v of DB.all('maintenanceVisits').filter(x=>x.branchId===id)) await DB.remove('maintenanceVisits',v.id);
+  for(const f of DB.all('findings').filter(x=>x.branchId===id)) await DB.remove('findings',f.id);
+  await DB.remove('branches',id);
 }
 
 route('/branch/:id', async (id)=>{
@@ -862,7 +875,7 @@ route('/branch/:id', async (id)=>{
   const catSummary=Object.keys(CAT).map(c=>[c,assets.filter(a=>a.category===c).length]);
   const canEdit=ROLE.canEdit(State.user.role);
   $('#content').innerHTML = `<a href="#/branches" class="inline-flex items-center gap-1 text-sm text-gray-500 hover:text-navy mb-3">${icon('chevL','w-4 h-4')}All branches</a>`
-   + pageHead(esc(b.name), b.region+' region', canEdit?btnPrimary('Schedule visit','schedFromBranch','schedule'):'')
+   + pageHead(esc(b.name), b.region+' region', canEdit?(btnGhost('Edit','editBranchBtn','edit')+btnGhost('Delete','delBranchBtn','trash')+btnPrimary('Schedule visit','schedFromBranch','schedule')):'')
    + `<div class="grid grid-cols-1 lg:grid-cols-3 gap-4">
       <div class="lg:col-span-1">${card(`<div class="p-5">
         <div class="flex items-center gap-2 mb-3">${typeBadge(b.type)}${statusBadge(b.status)}</div>
@@ -891,6 +904,8 @@ route('/branch/:id', async (id)=>{
             :'<p class="text-sm text-gray-400">No visits recorded.</p>'}</div>`)}
       </div></div>`;
   $('#schedFromBranch')?.addEventListener('click',()=>visitForm(id));
+  $('#editBranchBtn')?.addEventListener('click',()=>branchForm(id));
+  $('#delBranchBtn')?.addEventListener('click',()=>confirmModal('Delete this branch along with its assets, visits and findings? This cannot be undone.',async()=>{ await deleteBranch(id); toast('Branch deleted.','ok'); location.hash='#/branches'; },{danger:true,yes:'Delete branch'}));
 });
 /* ============================================================
    ASSETS
@@ -933,29 +948,36 @@ function renderAssetTable(cat='',status='',branch='',q=''){
     </tr>`).join('')}</tbody></table></div>
     <div class="px-4 py-2.5 text-xs text-gray-400 border-t border-gray-50">${rows.length} asset(s) shown</div>`);
 }
-function assetForm(){
+function assetForm(id=null){
   const cats=Object.keys(CAT);
-  modal({ title:'Add asset', size:'max-w-xl',
+  const a=id?DB.byId('assets',id):null;
+  const curBranch=a?DB.byId('branches',a.branchId):null;
+  const sc=a?a.category:cats[0];
+  modal({ title:id?'Edit asset':'Add asset', size:'max-w-xl',
     body:`<div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
-      ${field('Branch',selectEl('afBranch',DB.all('branches').map(b=>b.name).sort()))}
-      ${field('Category',selectEl('afCat',cats))}
-      ${field('Type',`<select id="afType" class="w-full px-3 py-2 rounded-lg border border-gray-200 text-sm bg-white">${CAT[cats[0]].types.map(t=>`<option>${t}</option>`).join('')}</select>`)}
-      ${field('Model',input('afModel'))}
-      ${field('Serial number',input('afSerial'))}
-      ${field('Purchase date',input('afPurchase','type="date"'))}
-      ${field('EOL date',input('afEol','type="date"'))}
-      ${field('Status',selectEl('afStatus',['Operational','Warning','Critical','End-of-Life']))}
+      ${field('Branch',selectEl('afBranch',DB.all('branches').map(b=>b.name).sort(),curBranch?curBranch.name:undefined))}
+      ${field('Category',selectEl('afCat',cats,sc))}
+      ${field('Type',`<select id="afType" class="w-full px-3 py-2 rounded-lg border border-gray-200 text-sm bg-white">${CAT[sc].types.map(t=>`<option ${a&&a.type===t?'selected':''}>${t}</option>`).join('')}</select>`)}
+      ${field('Model',input('afModel','value="'+esc(a?a.model:'')+'"'))}
+      ${field('Serial number',input('afSerial','value="'+esc(a?a.serial:'')+'"'))}
+      ${field('Purchase date',input('afPurchase','type="date" value="'+(a&&a.purchaseDate?a.purchaseDate:'')+'"'))}
+      ${field('EOL date',input('afEol','type="date" value="'+(a&&a.eolDate?a.eolDate:'')+'"'))}
+      ${field('Status',selectEl('afStatus',['Operational','Warning','Critical','End-of-Life'],a?a.status:undefined))}
     </div>`,
     footer:`<button data-close class="px-4 py-2 rounded-lg text-sm border border-gray-200 hover:bg-gray-50">Cancel</button>
             <button id="afSave" class="px-4 py-2 rounded-lg text-sm text-white bg-navy hover:bg-navy-700">Save asset</button>` });
   $('#afCat').addEventListener('change',()=>{ const c=$('#afCat').value; $('#afType').innerHTML=CAT[c].types.map(t=>`<option>${t}</option>`).join(''); });
   $('#afSave').addEventListener('click',async()=>{
     const branch=DB.all('branches').find(b=>b.name===$('#afBranch').value);
-    const n=DB.all('assets').length+1;
-    await DB.add('assets',{id:'AST-'+String(1000+n),branchId:branch?.id,category:$('#afCat').value,type:$('#afType').value,
-      model:$('#afModel').value||'—',serial:$('#afSerial').value||('SN-'+ri(10000,99999)),purchaseDate:$('#afPurchase').value||null,
-      eolDate:$('#afEol').value||null,status:$('#afStatus').value,lastMaintained:null});
-    closeModal(); toast('Asset added.','ok'); renderRoute();
+    const patch={branchId:branch?.id,category:$('#afCat').value,type:$('#afType').value,
+      model:$('#afModel').value||'—',serial:$('#afSerial').value||('SN-'+ri(10000,99999)),
+      purchaseDate:$('#afPurchase').value||null,eolDate:$('#afEol').value||null,status:$('#afStatus').value};
+    if(id){ await DB.update('assets',id,patch); closeModal(); toast('Asset updated.','ok'); renderRoute(); }
+    else {
+      const n=DB.all('assets').length+1;
+      await DB.add('assets',{id:'AST-'+String(1000+n),...patch,lastMaintained:null});
+      closeModal(); toast('Asset added.','ok'); renderRoute();
+    }
   });
 }
 
@@ -968,7 +990,7 @@ route('/asset/:id', async (id)=>{
   // build maintenance timeline from visits at this branch
   const visits=DB.all('maintenanceVisits').filter(v=>v.branchId===a.branchId&&v.status==='Completed').sort((x,y)=>new Date(y.completedDate)-new Date(x.completedDate));
   $('#content').innerHTML = `<a href="#/assets" class="inline-flex items-center gap-1 text-sm text-gray-500 hover:text-navy mb-3">${icon('chevL','w-4 h-4')}All assets</a>`
-   + pageHead(a.id, a.category, canEdit?btnPrimary('Log activity','logActBtn','edit'):'')
+   + pageHead(a.id, a.category, canEdit?(btnGhost('Edit','editAssetBtn','edit')+btnGhost('Delete','delAssetBtn','trash')+btnPrimary('Log activity','logActBtn','edit')):'')
    + `<div class="grid grid-cols-1 lg:grid-cols-3 gap-4">
       ${card(`<div class="p-5 lg:col-span-1">
         <div class="flex items-center gap-2 mb-4">${statusBadge(a.status)}</div>
@@ -996,6 +1018,8 @@ route('/asset/:id', async (id)=>{
       footer:`<button data-close class="px-4 py-2 rounded-lg text-sm border border-gray-200">Cancel</button><button id="laSave" class="px-4 py-2 rounded-lg text-sm text-white bg-navy hover:bg-navy-700">Save</button>`});
     $('#laSave').addEventListener('click',async()=>{ await DB.update('assets',id,{status:$('#laStatus').value,lastMaintained:isoDay(new Date())}); closeModal(); toast('Activity logged.','ok'); renderRoute(); });
   });
+  $('#editAssetBtn')?.addEventListener('click',()=>assetForm(id));
+  $('#delAssetBtn')?.addEventListener('click',()=>confirmModal('Delete this asset and its findings? This cannot be undone.',async()=>{ for(const f of DB.all('findings').filter(x=>x.assetId===id)) await DB.remove('findings',f.id); await DB.remove('assets',id); toast('Asset deleted.','ok'); location.hash='#/assets'; },{danger:true,yes:'Delete asset'}));
 });
 /* ============================================================
    Visit form (shared) + SCHEDULE
@@ -1005,7 +1029,7 @@ function visitForm(branchId=null){
     body:`<div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
       ${field('Branch',selectEl('vfBranch',DB.all('branches').map(b=>b.name).sort(), branchId?branchName(branchId):''))}
       ${field('Date',input('vfDate','type="date" value="'+isoDay(new Date())+'"'))}
-      ${field('Technician',selectEl('vfTech',TECHS))}
+      ${field('Technician',selectEl('vfTech',techList()))}
       ${field('Visit type',selectEl('vfType',['Preventive','Corrective','Emergency']))}
     </div>
     <p class="text-xs text-gray-400 mt-3">Preventive visits automatically set the branch's next visit ${DB.getSetting('maintenanceMonths',6)} months ahead.</p>`,
@@ -1320,7 +1344,7 @@ function updateFinding(id){
       <div class="text-xs text-gray-400 mt-1">${esc(branchName(f.branchId))} · ${esc(f.category)}</div></div>
       <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
         ${field('Status',selectEl('ufStatus',['Open','In Progress','Resolved','Escalated'],f.status))}
-        ${field('Assigned technician',selectEl('ufTech',TECHS,f.assignedTo||TECHS[0]))}
+        ${field('Assigned technician',selectEl('ufTech',techList(),f.assignedTo||techList()[0]))}
         ${field('Due date',input('ufDue','type="date" value="'+(f.dueDate||'')+'"'))}
         ${field('Severity',selectEl('ufSev',['Critical','Moderate','Low'],f.severity))}
       </div>
@@ -1488,6 +1512,18 @@ route('/settings', async ()=>{
           <button id="clearData" class="inline-flex items-center gap-1.5 text-sm font-medium px-3.5 py-2 rounded-lg border border-alert text-alert hover:bg-red-50">${icon('trash','w-4 h-4')}Clear all data</button>
         </div></div>`)}
 
+      ${card(`<div class="p-5"><h3 class="font-semibold text-navy mb-3">Publish data to the live site</h3>
+        <p class="text-sm text-gray-500 mb-3">Curate your data in the app, then export a <span class="font-mono text-xs">data.json</span> and upload it to your repository, next to <span class="font-mono text-xs">index.html</span>. Every visitor then loads this dataset on first open.</p>
+        <button id="expData" class="inline-flex items-center gap-1.5 text-sm font-medium px-3.5 py-2 rounded-lg text-white bg-navy hover:bg-navy-700">${icon('download','w-4 h-4')}Export data.json</button>
+        <p class="text-[11px] text-gray-400 mt-3 leading-relaxed">When a <span class="font-mono">data.json</span> sits beside <span class="font-mono">index.html</span>, the app loads it on a fresh visit. To refresh a browser that already holds data, use “Clear all data” in the danger zone, then reload.</p>
+        </div>`)}
+
+      ${card(`<div class="p-5"><h3 class="font-semibold text-navy mb-3">Technicians</h3>
+        <p class="text-sm text-gray-500 mb-3">Names offered when assigning visits and findings. One per line.</p>
+        <textarea id="techBox" rows="6" class="w-full px-3 py-2 rounded-lg border border-gray-200 text-sm font-mono">${esc(techList().join('\n'))}</textarea>
+        <button id="saveTechs" class="mt-3 px-4 py-2 rounded-lg text-sm text-white bg-navy hover:bg-navy-700">Save technicians</button>
+        </div>`)}
+
       ${isAdmin?card(`<div class="p-5 lg:col-span-2"><div class="flex items-center justify-between mb-3"><h3 class="font-semibold text-navy">User management</h3>
         ${btnPrimary('Add user','addUserBtn')}</div>
         <div id="userTable">${renderUsers()}</div></div>`):card(`<div class="p-5 lg:col-span-2"><h3 class="font-semibold text-navy mb-1">User management</h3><p class="text-sm text-gray-400">Only administrators can manage users.</p></div>`)}
@@ -1499,6 +1535,12 @@ route('/settings', async ()=>{
     toast('Settings saved.','ok');
   });
   $('#expJson').addEventListener('click',exportBackup);
+  $('#expData').addEventListener('click',exportDataFile);
+  $('#saveTechs').addEventListener('click',async()=>{
+    const list=$('#techBox').value.split('\n').map(s=>s.trim()).filter(Boolean);
+    if(!list.length){ toast('Add at least one technician.','warn'); return; }
+    await DB.setSetting('technicians',list); toast('Technicians saved.','ok');
+  });
   $('#impJson').addEventListener('change',importBackup);
   $('#clearData').addEventListener('click',()=>confirmModal('This will erase all local data and reload the demo dataset. Continue?',clearAllData,{danger:true,yes:'Clear & re-seed'}));
   $('#addUserBtn')?.addEventListener('click',()=>userForm());
@@ -1544,6 +1586,12 @@ async function exportBackup(){
   downloadBlob(JSON.stringify(dump,null,2),'intellectum-backup-'+isoDay(new Date())+'.json','application/json');
   toast('Backup exported.','ok');
 }
+async function exportDataFile(){
+  const dump={ exportedAt:new Date().toISOString(), version:1, data:{} };
+  for(const s of STORES) dump.data[s]=DB.cache[s];
+  downloadBlob(JSON.stringify(dump,null,2),'data.json','application/json');
+  toast('data.json exported — upload it beside index.html in your repo.','ok');
+}
 function importBackup(e){
   const f=e.target.files[0]; if(!f) return; const r=new FileReader();
   r.onload=async()=>{ try{ const obj=JSON.parse(r.result);
@@ -1567,10 +1615,26 @@ function updateOnline(){
 window.addEventListener('online',()=>{ updateOnline(); toast('Back online.','ok'); });
 window.addEventListener('offline',()=>{ updateOnline(); toast('Connection lost — running offline.','warn'); });
 
+/* Optional published dataset: a data.json placed next to index.html becomes the
+   shared data every visitor sees on first load. Falls back to the built-in seed
+   if the file is absent or empty. */
+async function loadFromDataFile(){
+  try{
+    const res=await fetch('./data.json',{cache:'no-store'});
+    if(!res.ok) return false;
+    const obj=await res.json();
+    const data=(obj&&obj.data)?obj.data:obj;
+    if(!data||!Array.isArray(data.branches)||!data.branches.length) return false;
+    for(const s of STORES){ if(data[s]!==undefined){ DB.cache[s]=data[s]; await DB.persist(s); } }
+    return true;
+  }catch{ return false; }
+}
+
 (async function boot(){
   try{
     updateOnline();
     await DB.load();
+    if(!DB.all('branches').length) await loadFromDataFile();
     await seedIfEmpty();
     if(!location.hash) location.hash = '#/dashboard';
     // renderApp() draws the shell when a session exists and internally calls
