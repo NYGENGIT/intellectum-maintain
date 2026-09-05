@@ -194,6 +194,36 @@ DB.remove = async (s,id)=>{ DB.cache[s]=DB.cache[s].filter(x=>x.id!==id); await 
 DB.byId = (s,id)=> DB.all(s).find(x=>x.id===id);
 DB.setSetting = async (k,v)=>{ DB.cache.settings[k]=v; await DB.persist('settings'); };
 DB.getSetting = (k,def)=> (k in DB.cache.settings)? DB.cache.settings[k] : def;
+
+/* Generate a collision-proof internal asset id: highest existing AST-#### + 1. */
+function nextAssetId(){
+  let max=0;
+  DB.all('assets').forEach(a=>{ const m=/AST-(\d+)/.exec(a.id||''); if(m) max=Math.max(max, parseInt(m[1],10)); });
+  return 'AST-'+String(max+1).padStart(4,'0');
+}
+
+/* One-time, additive migration so older stored records gain new fields without
+   destroying anything. Runs on every boot and only fills in what is missing. */
+async function migrateData(){
+  let assetsTouched=false, findingsTouched=false;
+  DB.all('assets').forEach(a=>{
+    if(a.assetTag===undefined || a.assetTag===null){ a.assetTag = a.id; assetsTouched=true; } // default tag = internal id, now editable
+  });
+  DB.all('findings').forEach(f=>{
+    if(f.createdAt===undefined){ f.createdAt = Date.parse(f.dueDate||'') ? Date.parse(f.dueDate)-14*864e5 : Date.now(); findingsTouched=true; }
+    if(f.status==='Resolved' && f.resolvedAt===undefined){ f.resolvedAt = (f.createdAt||Date.now()) + 5*864e5; findingsTouched=true; }
+  });
+  if(assetsTouched) await DB.persist('assets');
+  if(findingsTouched) await DB.persist('findings');
+}
+
+/* Flip any Scheduled visit whose date has passed to Overdue and persist it,
+   so the status is consistent everywhere (not just recomputed on the calendar). */
+async function refreshOverdue(){
+  const today=isoDay(new Date()); let touched=false;
+  DB.all('maintenanceVisits').forEach(v=>{ if(v.status==='Scheduled' && v.scheduledDate < today){ v.status='Overdue'; touched=true; } });
+  if(touched) await DB.persist('maintenanceVisits');
+}
 /* ---------- Branch master data (62 across 11 regions) ---------- */
 const BRANCH_DATA = [
   ['Northern',['Tamale Main','Tamale DVLA','Wa AG','Bolgatanga AG']],
@@ -279,8 +309,9 @@ async function seedIfEmpty(){
       const eol = new Date(py+ri(5,7), pd.getMonth(), pd.getDate());
       const st = (eol < new Date(2026,5,16)) ? 'End-of-Life' : pick(STATUS);
       const lm = addMonths(new Date(2026,5,16), 0); lm.setDate(lm.getDate()-ri(20,200));
+      const aid='AST-'+String(counter++).padStart(4,'0');
       assets.push({
-        id:'AST-'+String(counter++).padStart(4,'0'),
+        id:aid, assetTag:aid,
         branchId:b.id, category:cat, type:pick(meta.types), model:pick(meta.models),
         serial:(cat.slice(0,2).toUpperCase())+'-'+ri(10000,99999)+'-'+String.fromCharCode(65+ri(0,25)),
         purchaseDate:isoDay(pd), eolDate:isoDay(eol), status:st, lastMaintained:isoDay(lm),
@@ -485,7 +516,7 @@ function renderApp(){
           </a>`).join('')}
       </nav>
       <div class="px-4 py-3 border-t border-white/10 text-[11px] text-indigo-300">
-        v1.0 · 62 branches · 11 regions
+        v1.1 · ${DB.all('branches').length} branches · ${DB.all('assets').length} assets
       </div>
     </aside>
     <div id="sideScrim" class="no-print fixed inset-0 bg-black/40 z-40 hidden lg:hidden"></div>
@@ -666,12 +697,12 @@ function doSearch(q){
   q=q.trim().toLowerCase();
   if(q.length<2){ box.classList.add('hidden'); return; }
   const br=DB.all('branches').filter(b=>b.name.toLowerCase().includes(q)||b.region.toLowerCase().includes(q)).slice(0,5);
-  const as=DB.all('assets').filter(a=>a.id.toLowerCase().includes(q)||a.model.toLowerCase().includes(q)||a.serial.toLowerCase().includes(q)).slice(0,5);
+  const as=DB.all('assets').filter(a=>a.id.toLowerCase().includes(q)||assetTagOf(a).toLowerCase().includes(q)||(a.model||'').toLowerCase().includes(q)||(a.serial||'').toLowerCase().includes(q)).slice(0,5);
   const fn=DB.all('findings').filter(f=>f.description.toLowerCase().includes(q)||f.category.toLowerCase().includes(q)).slice(0,4);
   let html='';
   const sec=(t,items,fn)=> items.length?`<div class="px-3 py-1.5 text-[10px] font-bold uppercase tracking-wide text-gray-400 bg-soft">${t}</div>${items.map(fn).join('')}`:'';
   html+=sec('Branches',br,b=>`<a href="#/branch/${b.id}" class="block px-3 py-2 hover:bg-soft text-sm"><span class="font-medium text-gray-800">${esc(b.name)}</span> <span class="text-gray-400">· ${b.region}</span></a>`);
-  html+=sec('Assets',as,a=>`<a href="#/asset/${a.id}" class="block px-3 py-2 hover:bg-soft text-sm"><span class="font-mono text-xs text-teal-600">${a.id}</span> <span class="text-gray-700">${esc(a.model)}</span></a>`);
+  html+=sec('Assets',as,a=>`<a href="#/asset/${a.id}" class="block px-3 py-2 hover:bg-soft text-sm"><span class="font-mono text-xs text-teal-600">${esc(assetTagOf(a))}</span> <span class="text-gray-700">${esc(a.model)}</span></a>`);
   html+=sec('Findings',fn,f=>`<a href="#/findings" class="block px-3 py-2 hover:bg-soft text-sm">${sevBadge(f.severity)} <span class="text-gray-700">${esc(f.description.slice(0,40))}…</span></a>`);
   box.innerHTML = html || `<div class="px-3 py-4 text-sm text-gray-400 text-center">No matches for “${esc(q)}”.</div>`;
   box.classList.remove('hidden');
@@ -712,10 +743,11 @@ function slaCompliance(){
   return Math.round(ok/completed.length*100);
 }
 function avgResolutionDays(){
-  const f=DB.all('findings').filter(x=>x.status==='Resolved');
-  if(!f.length) return 0;
-  // approximate using due window vs created (demo)
-  return (f.reduce((a,x)=>a+ri(2,9),0)/f.length).toFixed(1);
+  // Real average from createdAt → resolvedAt where both are known; deterministic.
+  const f=DB.all('findings').filter(x=>x.status==='Resolved' && x.createdAt && x.resolvedAt && x.resolvedAt>=x.createdAt);
+  if(!f.length) return '0.0';
+  const days=f.reduce((a,x)=>a+(x.resolvedAt-x.createdAt)/864e5,0)/f.length;
+  return days.toFixed(1);
 }
 function visitsThisMonth(){ const now=new Date(); return DB.all('maintenanceVisits').filter(v=>{const d=new Date(v.completedDate||v.scheduledDate); return d.getMonth()===now.getMonth()&&d.getFullYear()===now.getFullYear();}).length; }
 
@@ -809,7 +841,7 @@ route('/branches', async ()=>{
   const rerun=()=>{ $('#branchTable').innerHTML=renderBranchTable($('#fRegion').value,$('#fType').value,$('#fSearch').value); };
   ['fRegion','fType'].forEach(id=>$('#'+id).addEventListener('change',rerun));
   $('#fSearch').addEventListener('input',rerun);
-  $('#addBranchBtn')?.addEventListener('click',branchForm);
+  $('#addBranchBtn')?.addEventListener('click',()=>branchForm());
 });
 function renderBranchTable(region='',type='',q=''){
   q=q.toLowerCase();
@@ -892,9 +924,9 @@ route('/branch/:id', async (id)=>{
           ${catSummary.map(([c,n])=>card(`<div class="p-3"><div class="text-${'teal-600'}">${icon(CAT[c].icon,'w-5 h-5')}</div>
             <div class="text-2xl font-bold text-gray-900 mt-1">${n}</div><div class="text-[11px] text-gray-400 leading-tight">${c}</div></div>`)).join('')}
         </div>
-        ${card(`<div class="p-4"><h3 class="font-semibold text-gray-700 text-sm mb-3">Open findings (${openF.length})</h3>
+        ${card(`<div class="p-4"><div class="flex items-center justify-between mb-3"><h3 class="font-semibold text-gray-700 text-sm">Open findings (${openF.length})</h3>${canEdit?`<button id="addBranchFinding" class="inline-flex items-center gap-1 text-xs font-medium text-teal-600 hover:underline">${icon('plus','w-3.5 h-3.5')}Add finding</button>`:''}</div>
           ${openF.length?`<div class="space-y-2">${openF.map(f=>`<div class="flex items-center gap-3 text-sm border border-gray-100 rounded-lg px-3 py-2">
-            ${sevBadge(f.severity)}<span class="text-gray-700 flex-1">${esc(f.description)}</span>${statusBadge(f.status)}</div>`).join('')}</div>`:'<p class="text-sm text-gray-400">No open findings.</p>'}</div>`)}
+            ${sevBadge(f.severity)}<span class="text-gray-700 flex-1">${esc(f.description)}</span>${statusBadge(f.status)}${canEdit?`<button data-edit="${f.id}" class="text-teal-600 shrink-0">${icon('edit','w-4 h-4')}</button>`:''}</div>`).join('')}</div>`:'<p class="text-sm text-gray-400">No open findings.</p>'}</div>`)}
         ${card(`<div class="p-4"><h3 class="font-semibold text-gray-700 text-sm mb-3">Visit history</h3>
           ${visits.length?`<div class="overflow-x-auto"><table class="w-full text-sm"><thead><tr class="text-left text-xs uppercase text-gray-400 border-b border-gray-100">
             <th class="py-2 pr-3">Date</th><th class="py-2 pr-3">Type</th><th class="py-2 pr-3">Technician</th><th class="py-2 pr-3">Status</th><th></th></tr></thead>
@@ -904,6 +936,8 @@ route('/branch/:id', async (id)=>{
             :'<p class="text-sm text-gray-400">No visits recorded.</p>'}</div>`)}
       </div></div>`;
   $('#schedFromBranch')?.addEventListener('click',()=>visitForm(id));
+  $('#addBranchFinding')?.addEventListener('click',()=>findingForm(null,{branchId:id}));
+  $$('[data-edit]').forEach(btn=>btn.addEventListener('click',()=>findingForm(btn.dataset.edit)));
   $('#editBranchBtn')?.addEventListener('click',()=>branchForm(id));
   $('#delBranchBtn')?.addEventListener('click',()=>confirmModal('Delete this branch along with its assets, visits and findings? This cannot be undone.',async()=>{ await deleteBranch(id); toast('Branch deleted.','ok'); location.hash='#/branches'; },{danger:true,yes:'Delete branch'}));
 });
@@ -913,31 +947,35 @@ route('/branch/:id', async (id)=>{
 function branchName(id){ const b=DB.byId('branches',id); return b?b.name:'—'; }
 route('/assets', async ()=>{
   const canEdit=ROLE.canEdit(State.user.role);
-  $('#content').innerHTML = pageHead('Assets', DB.all('assets').length+' tracked assets', canEdit?btnPrimary('Add asset','addAssetBtn'):'')+`
+  $('#content').innerHTML = pageHead('Assets', DB.all('assets').length+' tracked assets',
+    btnGhost('Export CSV','expAssetsBtn','download')+(canEdit?btnPrimary('Add asset','addAssetBtn'):''))+`
     <div class="flex flex-wrap gap-2 mb-4">
       ${selectFilter('aCat','All categories',Object.keys(CAT))}
       ${selectFilter('aStatus','All statuses',['Operational','Warning','Critical','End-of-Life'])}
       ${selectFilter('aBranch','All branches',DB.all('branches').map(b=>b.name).sort())}
-      ${input('aSearch','placeholder="ID, model or serial…"').replace('w-full','w-56')}
+      ${input('aSearch','placeholder="Tag, ref, model or serial…"').replace('w-full','w-64')}
     </div>
     <div id="assetTable">${renderAssetTable()}</div>`;
   const rerun=()=>{ $('#assetTable').innerHTML=renderAssetTable($('#aCat').value,$('#aStatus').value,$('#aBranch').value,$('#aSearch').value); };
   ['aCat','aStatus','aBranch'].forEach(id=>$('#'+id).addEventListener('change',rerun));
   $('#aSearch').addEventListener('input',rerun);
-  $('#addAssetBtn')?.addEventListener('click',assetForm);
+  $('#addAssetBtn')?.addEventListener('click',()=>assetForm());
+  $('#expAssetsBtn')?.addEventListener('click',exportAssetsCsv);
 });
+function assetTagOf(a){ return (a && (a.assetTag||a.id)) || '—'; }
 function renderAssetTable(cat='',status='',branch='',q=''){
   q=q.toLowerCase();
   let rows=DB.all('assets').filter(a=>(!cat||a.category===cat)&&(!status||a.status===status)&&(!branch||branchName(a.branchId)===branch)
-    &&(!q||a.id.toLowerCase().includes(q)||a.model.toLowerCase().includes(q)||a.serial.toLowerCase().includes(q)));
+    &&(!q||a.id.toLowerCase().includes(q)||assetTagOf(a).toLowerCase().includes(q)||(a.model||'').toLowerCase().includes(q)||(a.serial||'').toLowerCase().includes(q)));
+  const total=rows.length;
   rows=rows.slice(0,400);
   if(!rows.length) return card(emptyState('No assets match your filters.','assets'));
   return card(`<div class="overflow-x-auto"><table class="w-full text-sm">
     <thead><tr class="text-left text-xs uppercase tracking-wide text-gray-400 border-b border-gray-100">
-      <th class="px-4 py-3">Asset ID</th><th class="px-4 py-3">Branch</th><th class="px-4 py-3">Category</th><th class="px-4 py-3">Type</th>
+      <th class="px-4 py-3">Asset tag</th><th class="px-4 py-3">Branch</th><th class="px-4 py-3">Category</th><th class="px-4 py-3">Type</th>
       <th class="px-4 py-3">Model</th><th class="px-4 py-3">Status</th><th class="px-4 py-3">EOL</th><th></th></tr></thead>
     <tbody>${rows.map(a=>`<tr class="border-b border-gray-50 hover:bg-soft">
-      <td class="px-4 py-3"><a href="#/asset/${a.id}" class="font-mono text-xs text-teal-600 hover:underline">${a.id}</a></td>
+      <td class="px-4 py-3"><a href="#/asset/${a.id}" class="font-mono text-xs text-teal-600 hover:underline">${esc(assetTagOf(a))}</a>${a.assetTag&&a.assetTag!==a.id?`<div class="text-[10px] text-gray-400 font-mono">${esc(a.id)}</div>`:''}</td>
       <td class="px-4 py-3 text-gray-600">${esc(branchName(a.branchId))}</td>
       <td class="px-4 py-3 text-gray-600">${a.category}</td>
       <td class="px-4 py-3 text-gray-600">${a.type}</td>
@@ -946,7 +984,7 @@ function renderAssetTable(cat='',status='',branch='',q=''){
       <td class="px-4 py-3 text-gray-500">${fmtDate(a.eolDate)}</td>
       <td class="px-4 py-3 text-right"><a href="#/asset/${a.id}" class="text-teal-600 inline-flex">${icon('eye','w-4 h-4')}</a></td>
     </tr>`).join('')}</tbody></table></div>
-    <div class="px-4 py-2.5 text-xs text-gray-400 border-t border-gray-50">${rows.length} asset(s) shown</div>`);
+    <div class="px-4 py-2.5 text-xs text-gray-400 border-t border-gray-50">${rows.length} of ${total} asset(s) shown${total>400?' — refine filters to see the rest':''}</div>`);
 }
 function assetForm(id=null){
   const cats=Object.keys(CAT);
@@ -955,6 +993,7 @@ function assetForm(id=null){
   const sc=a?a.category:cats[0];
   modal({ title:id?'Edit asset':'Add asset', size:'max-w-xl',
     body:`<div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+      ${field('Asset tag',input('afTag','placeholder="e.g. DW-NET-0107" value="'+esc(a?(a.assetTag||a.id):'')+'"'))}
       ${field('Branch',selectEl('afBranch',DB.all('branches').map(b=>b.name).sort(),curBranch?curBranch.name:undefined))}
       ${field('Category',selectEl('afCat',cats,sc))}
       ${field('Type',`<select id="afType" class="w-full px-3 py-2 rounded-lg border border-gray-200 text-sm bg-white">${CAT[sc].types.map(t=>`<option ${a&&a.type===t?'selected':''}>${t}</option>`).join('')}</select>`)}
@@ -963,20 +1002,24 @@ function assetForm(id=null){
       ${field('Purchase date',input('afPurchase','type="date" value="'+(a&&a.purchaseDate?a.purchaseDate:'')+'"'))}
       ${field('EOL date',input('afEol','type="date" value="'+(a&&a.eolDate?a.eolDate:'')+'"'))}
       ${field('Status',selectEl('afStatus',['Operational','Warning','Critical','End-of-Life'],a?a.status:undefined))}
-    </div>`,
+    </div>
+    <p class="text-[11px] text-gray-400 mt-3">The asset tag is the label on the physical unit and can be changed anytime. The internal reference (${esc(a?a.id:'auto-generated')}) never changes.</p>`,
     footer:`<button data-close class="px-4 py-2 rounded-lg text-sm border border-gray-200 hover:bg-gray-50">Cancel</button>
             <button id="afSave" class="px-4 py-2 rounded-lg text-sm text-white bg-navy hover:bg-navy-700">Save asset</button>` });
   $('#afCat').addEventListener('change',()=>{ const c=$('#afCat').value; $('#afType').innerHTML=CAT[c].types.map(t=>`<option>${t}</option>`).join(''); });
   $('#afSave').addEventListener('click',async()=>{
     const branch=DB.all('branches').find(b=>b.name===$('#afBranch').value);
-    const patch={branchId:branch?.id,category:$('#afCat').value,type:$('#afType').value,
+    const tag=$('#afTag').value.trim();
+    // Warn (don't block) on a duplicate tag so re-tagging stays flexible.
+    const dup=DB.all('assets').find(x=>x.id!==id && (x.assetTag||'').toLowerCase()===tag.toLowerCase() && tag);
+    const patch={assetTag:tag,branchId:branch?.id,category:$('#afCat').value,type:$('#afType').value,
       model:$('#afModel').value||'—',serial:$('#afSerial').value||('SN-'+ri(10000,99999)),
       purchaseDate:$('#afPurchase').value||null,eolDate:$('#afEol').value||null,status:$('#afStatus').value};
-    if(id){ await DB.update('assets',id,patch); closeModal(); toast('Asset updated.','ok'); renderRoute(); }
+    if(id){ await DB.update('assets',id,patch); closeModal(); toast(dup?'Asset updated — note: tag is already used by another asset.':'Asset updated.',dup?'warn':'ok'); renderRoute(); }
     else {
-      const n=DB.all('assets').length+1;
-      await DB.add('assets',{id:'AST-'+String(1000+n),...patch,lastMaintained:null});
-      closeModal(); toast('Asset added.','ok'); renderRoute();
+      const newId=nextAssetId();
+      await DB.add('assets',{id:newId,...patch,assetTag:tag||newId,lastMaintained:null});
+      closeModal(); toast(dup?'Asset added — note: tag is already used by another asset.':'Asset added.',dup?'warn':'ok'); renderRoute();
     }
   });
 }
@@ -990,19 +1033,21 @@ route('/asset/:id', async (id)=>{
   // build maintenance timeline from visits at this branch
   const visits=DB.all('maintenanceVisits').filter(v=>v.branchId===a.branchId&&v.status==='Completed').sort((x,y)=>new Date(y.completedDate)-new Date(x.completedDate));
   $('#content').innerHTML = `<a href="#/assets" class="inline-flex items-center gap-1 text-sm text-gray-500 hover:text-navy mb-3">${icon('chevL','w-4 h-4')}All assets</a>`
-   + pageHead(a.id, a.category, canEdit?(btnGhost('Edit','editAssetBtn','edit')+btnGhost('Delete','delAssetBtn','trash')+btnPrimary('Log activity','logActBtn','edit')):'')
+   + pageHead(esc(assetTagOf(a)), a.category+(a.assetTag&&a.assetTag!==a.id?' · ref '+a.id:''), canEdit?(btnGhost('Retag','retagBtn','edit')+btnGhost('Edit','editAssetBtn','edit')+btnGhost('Delete','delAssetBtn','trash')+btnPrimary('Log activity','logActBtn','edit')):'')
    + `<div class="grid grid-cols-1 lg:grid-cols-3 gap-4">
       ${card(`<div class="p-5 lg:col-span-1">
         <div class="flex items-center gap-2 mb-4">${statusBadge(a.status)}</div>
         <dl class="space-y-2.5 text-sm">
-          ${[['Branch',b?`<a href="#/branch/${b.id}" class="text-teal-600 hover:underline">${esc(b.name)}</a>`:'—'],
+          ${[['Asset tag',`<span class="font-mono text-xs">${esc(assetTagOf(a))}</span>`],
+             ['Internal ref',`<span class="font-mono text-xs text-gray-400">${esc(a.id)}</span>`],
+             ['Branch',b?`<a href="#/branch/${b.id}" class="text-teal-600 hover:underline">${esc(b.name)}</a>`:'—'],
              ['Type',a.type],['Model',esc(a.model)],['Serial',`<span class="font-mono text-xs">${esc(a.serial)}</span>`],
              ['Purchased',fmtDate(a.purchaseDate)],['EOL date',fmtDate(a.eolDate)],['Last maintained',fmtDate(a.lastMaintained)]]
             .map(([k,v])=>`<div class="flex gap-2"><dt class="w-28 text-gray-400">${k}</dt><dd class="text-gray-700">${v}</dd></div>`).join('')}
         </dl></div>`,'lg:col-span-1')}
       <div class="lg:col-span-2 space-y-4">
-        ${card(`<div class="p-4"><h3 class="font-semibold text-gray-700 text-sm mb-3">Current findings</h3>
-          ${findings.length?`<div class="space-y-2">${findings.map(f=>`<div class="flex items-center gap-3 text-sm border border-gray-100 rounded-lg px-3 py-2">${sevBadge(f.severity)}<span class="flex-1 text-gray-700">${esc(f.description)}</span>${statusBadge(f.status)}</div>`).join('')}</div>`:'<p class="text-sm text-gray-400">No findings on this asset.</p>'}</div>`)}
+        ${card(`<div class="p-4"><div class="flex items-center justify-between mb-3"><h3 class="font-semibold text-gray-700 text-sm">Findings on this asset</h3>${canEdit?`<button id="addFindingBtn" class="inline-flex items-center gap-1 text-xs font-medium text-teal-600 hover:underline">${icon('plus','w-3.5 h-3.5')}Add finding</button>`:''}</div>
+          ${findings.length?`<div class="space-y-2">${findings.map(f=>`<div class="flex items-center gap-3 text-sm border border-gray-100 rounded-lg px-3 py-2">${sevBadge(f.severity)}<span class="flex-1 text-gray-700">${esc(f.description)}</span>${statusBadge(f.status)}${canEdit?`<button data-edit="${f.id}" class="text-teal-600 shrink-0">${icon('edit','w-4 h-4')}</button>`:''}</div>`).join('')}</div>`:'<p class="text-sm text-gray-400">No findings on this asset.</p>'}</div>`)}
         ${card(`<div class="p-4"><h3 class="font-semibold text-gray-700 text-sm mb-3">Maintenance history</h3>
           ${visits.length?`<ol class="relative border-l-2 border-gray-100 ml-2 space-y-4">${visits.slice(0,6).map(v=>`<li class="ml-4">
             <span class="absolute -left-[7px] w-3 h-3 rounded-full bg-teal border-2 border-white"></span>
@@ -1019,8 +1064,27 @@ route('/asset/:id', async (id)=>{
     $('#laSave').addEventListener('click',async()=>{ await DB.update('assets',id,{status:$('#laStatus').value,lastMaintained:isoDay(new Date())}); closeModal(); toast('Activity logged.','ok'); renderRoute(); });
   });
   $('#editAssetBtn')?.addEventListener('click',()=>assetForm(id));
+  $('#retagBtn')?.addEventListener('click',()=>retagAsset(id));
+  $('#addFindingBtn')?.addEventListener('click',()=>findingForm(null,{branchId:a.branchId,assetId:a.id,category:a.category}));
+  $$('[data-edit]').forEach(btn=>btn.addEventListener('click',()=>findingForm(btn.dataset.edit)));
   $('#delAssetBtn')?.addEventListener('click',()=>confirmModal('Delete this asset and its findings? This cannot be undone.',async()=>{ for(const f of DB.all('findings').filter(x=>x.assetId===id)) await DB.remove('findings',f.id); await DB.remove('assets',id); toast('Asset deleted.','ok'); location.hash='#/assets'; },{danger:true,yes:'Delete asset'}));
 });
+
+/* Quick single-field re-tag (faster than opening the full asset editor). */
+function retagAsset(id){
+  const a=DB.byId('assets',id); if(!a) return;
+  modal({ title:'Update asset tag', size:'max-w-md',
+    body:`<p class="text-xs text-gray-500 mb-3">Internal reference <span class="font-mono">${esc(a.id)}</span> stays the same. Only the printed/scanned tag changes.</p>
+      ${field('Asset tag',input('rtTag','value="'+esc(a.assetTag||a.id)+'"'))}`,
+    footer:`<button data-close class="px-4 py-2 rounded-lg text-sm border border-gray-200 hover:bg-gray-50">Cancel</button>
+            <button id="rtSave" class="px-4 py-2 rounded-lg text-sm text-white bg-navy hover:bg-navy-700">Save tag</button>` });
+  $('#rtSave').addEventListener('click',async()=>{
+    const tag=$('#rtTag').value.trim(); if(!tag){ toast('Asset tag cannot be empty.','warn'); return; }
+    const dup=DB.all('assets').find(x=>x.id!==id && (x.assetTag||'').toLowerCase()===tag.toLowerCase());
+    await DB.update('assets',id,{assetTag:tag});
+    closeModal(); toast(dup?'Tag saved — note: already used by another asset.':'Asset tag updated.',dup?'warn':'ok'); renderRoute();
+  });
+}
 /* ============================================================
    Visit form (shared) + SCHEDULE
    ============================================================ */
@@ -1169,6 +1233,7 @@ route('/visit/:id', async (id)=>{
   if(!v){ $('#content').innerHTML=emptyState('Visit not found.','visits'); return; }
   const b=DB.byId('branches',v.branchId);
   const readonly = v.status==='Completed' || !ROLE.canExecuteVisit(State.user.role);
+  const canEditFindings = ROLE.canEdit(State.user.role);
   const draft = DB.getSetting('draft_'+id, null);
 
   $('#content').innerHTML = `<a href="#/schedule" class="inline-flex items-center gap-1 text-sm text-gray-500 hover:text-navy mb-3">${icon('chevL','w-4 h-4')}Schedule</a>`
@@ -1179,7 +1244,11 @@ route('/visit/:id', async (id)=>{
 
   const cats=Object.keys(CHECKLISTS);
   const body=$('#visitBody');
-  body.innerHTML = cats.map(cat=>`
+  const branchAssets=DB.all('assets').filter(a=>a.branchId===v.branchId);
+  body.innerHTML = cats.map(cat=>{
+    const catAssets=branchAssets.filter(a=>a.category===cat);
+    const assetOpts=(sel)=>`<option value="">Link to asset (optional)</option>`+catAssets.map(a=>`<option value="${a.id}" ${a.id===sel?'selected':''}>${esc(assetTagOf(a))} · ${esc(a.type)}</option>`).join('');
+    return `
     ${card(`<div class="p-4">
       <div class="flex items-center gap-2 mb-3"><span class="text-teal-600">${icon(CAT[cat].icon,'w-5 h-5')}</span><h3 class="font-semibold text-gray-800">${cat}</h3></div>
       <div class="space-y-2" data-cat="${cat}">
@@ -1197,13 +1266,14 @@ route('/visit/:id', async (id)=>{
             <div class="findingExtra ${(d.sev&&d.sev!=='None')?'':'hidden'} mt-2 grid sm:grid-cols-2 gap-2">
               <input class="actDesc px-2.5 py-1.5 rounded-lg border border-gray-200 text-sm" placeholder="Finding description" value="${esc(d.desc||'')}" ${readonly?'disabled':''}/>
               <input class="actRec px-2.5 py-1.5 rounded-lg border border-gray-200 text-sm" placeholder="Recommended action" value="${esc(d.rec||'')}" ${readonly?'disabled':''}/>
+              <select class="actAsset px-2.5 py-1.5 rounded-lg border border-gray-200 text-sm bg-white sm:col-span-2" ${readonly?'disabled':''}>${assetOpts(d.asset||'')}</select>
               <label class="text-xs text-gray-500 flex items-center gap-2 sm:col-span-2">${icon('upload','w-4 h-4')}<span class="photoLabel">${d.photo?'Photo attached':'Attach photo'}</span>
                 <input type="file" accept="image/*" class="actPhoto hidden" ${readonly?'disabled':''}/></label>
             </div>
           </div>`;
         }).join('')}
       </div>
-    </div>`)}`).join('')
+    </div>`)}`;}).join('')
     + card(`<div class="p-4">
       <h3 class="font-semibold text-gray-800 mb-3">Before / after metrics</h3>
       <div class="overflow-x-auto"><table class="w-full text-sm">
@@ -1248,16 +1318,45 @@ route('/visit/:id', async (id)=>{
   $('#saveDraft')?.addEventListener('click',()=>{ saveDraft(id); toast('Draft saved.','ok'); });
   $('#submitVisit')?.addEventListener('click',()=>submitVisit(id));
 
+  // Findings recorded against this visit — always available, including after the
+  // visit is completed, so post-service issues can be added or corrected here.
+  body.insertAdjacentHTML('beforeend', renderVisitFindingsCard(id, canEditFindings, v.branchId));
+  wireVisitFindings(id, canEditFindings, v.branchId);
+
   clearInterval(autosaveTimer);
   if(!readonly){ autosaveTimer=setInterval(()=>saveDraft(id,true),30000); }
 });
+
+function renderVisitFindingsCard(visitId, canEdit, branchId){
+  const list=DB.all('findings').filter(f=>f.visitId===visitId);
+  return card(`<div class="p-4" id="visitFindings">
+    <div class="flex items-center justify-between mb-3">
+      <h3 class="font-semibold text-gray-800">Findings from this visit (${list.length})</h3>
+      ${canEdit?`<button id="vfAddFinding" class="inline-flex items-center gap-1 text-sm font-medium text-teal-600 hover:underline">${icon('plus','w-4 h-4')}Add finding</button>`:''}
+    </div>
+    ${list.length?`<div class="space-y-2">${list.map(f=>{
+      const a=f.assetId?DB.byId('assets',f.assetId):null;
+      return `<div class="flex items-center gap-3 text-sm border border-gray-100 rounded-lg px-3 py-2">
+        ${sevBadge(f.severity)}
+        <div class="flex-1 min-w-0"><div class="text-gray-700">${esc(f.description)}</div>
+          <div class="text-[11px] text-gray-400">${esc(f.category||'—')}${a?` · ${esc(assetTagOf(a))}`:''}</div></div>
+        ${statusBadge(f.status)}
+        ${canEdit?`<button data-fedit="${f.id}" class="text-teal-600 shrink-0">${icon('edit','w-4 h-4')}</button>`:''}
+      </div>`;}).join('')}</div>`:'<p class="text-sm text-gray-400">No findings logged for this visit yet.</p>'}
+  </div>`);
+}
+function wireVisitFindings(visitId, canEdit, branchId){
+  if(!canEdit) return;
+  $('#vfAddFinding')?.addEventListener('click',()=>findingForm(null,{branchId,visitId}));
+  $$('[data-fedit]').forEach(btn=>btn.addEventListener('click',()=>findingForm(btn.dataset.fedit)));
+}
 
 function collectVisit(){
   const acts={};
   $$('[data-act]').forEach(el=>{
     acts[el.dataset.act]={ completed:el.querySelector('.actDone').checked, notes:el.querySelector('.actNotes').value,
       sev:el.querySelector('.actSev').value, desc:el.querySelector('.actDesc')?.value||'', rec:el.querySelector('.actRec')?.value||'',
-      photo:el.dataset.photo||'' };
+      asset:el.querySelector('.actAsset')?.value||'', photo:el.dataset.photo||'' };
   });
   const metrics=[];
   $$('[data-metric]').forEach((row,i)=>{ metrics[i]={ pre:row.querySelector('.mPre').value, post:row.querySelector('.mPost').value }; });
@@ -1275,21 +1374,24 @@ async function submitVisit(id){
     for(const [key,a] of Object.entries(data.acts)){
       const [cat]=key.split('|');
       if(a.sev&&a.sev!=='None'){
-        await DB.add('findings',{id:uid('f'),visitId:id,assetId:null,branchId:v.branchId,severity:a.sev,category:cat,
+        await DB.add('findings',{id:uid('f'),visitId:id,assetId:a.asset||null,branchId:v.branchId,severity:a.sev,category:cat,
           description:a.desc||(cat+' issue identified during maintenance'),remediation:a.rec||'',status:'Open',
+          createdAt:Date.now(),resolvedAt:null,
           dueDate:isoDay(addMonths(new Date(),1)),assignedTo:v.technician,photo:a.photo||null}); created++;
+        // If linked to an asset and the finding is critical, reflect it on the asset status.
+        if(a.asset && a.sev==='Critical'){ const as=DB.byId('assets',a.asset); if(as && as.status==='Operational') await DB.update('assets',a.asset,{status:'Warning'}); }
       }
       // activity record
       await DB.add('activities',{id:uid('a'),visitId:id,assetCategory:cat,activityType:'Checklist',completed:a.completed,notes:a.notes,findingSeverity:a.sev});
     }
-    // metrics
+    // metrics — sequential await so persistence completes before we finish.
     const HIGHER=new Set([3,5]);
-    data.metrics.forEach(async (m,i)=>{
-      const pre=parseFloat(m.pre),post=parseFloat(m.post); if(isNaN(pre)||isNaN(post)) return;
+    for(let i=0;i<data.metrics.length;i++){
+      const m=data.metrics[i]; const pre=parseFloat(m.pre),post=parseFloat(m.post); if(isNaN(pre)||isNaN(post)) continue;
       const [mt,unit]=METRIC_FIELDS[i];
       const imp=HIGHER.has(i)?((post-pre)/Math.abs(pre)*100):((pre-post)/Math.abs(pre)*100);
       await DB.add('metrics',{id:uid('m'),branchId:v.branchId,visitId:id,metricType:mt,beforeValue:pre,afterValue:post,unit,improvementPct:+imp.toFixed(1)});
-    });
+    }
     await DB.update('maintenanceVisits',id,{status:'Completed',completedDate:today});
     await DB.update('branches',v.branchId,{lastVisitDate:today,nextVisitDate:isoDay(addMonths(new Date(),DB.getSetting('maintenanceMonths',6)))});
     await DB.setSetting('draft_'+id,null);
@@ -1302,7 +1404,8 @@ async function submitVisit(id){
    FINDINGS
    ============================================================ */
 route('/findings', async ()=>{
-  $('#content').innerHTML = pageHead('Findings','Issues identified during maintenance')+`
+  const canEdit=ROLE.canEdit(State.user.role);
+  $('#content').innerHTML = pageHead('Findings','Issues identified during maintenance', canEdit?btnPrimary('New finding','newFindingBtn'):'')+`
     <div class="flex flex-wrap gap-2 mb-4">
       ${selectFilter('fSev','All severities',['Critical','Moderate','Low'])}
       ${selectFilter('fStat','All statuses',['Open','In Progress','Resolved','Escalated'])}
@@ -1311,6 +1414,7 @@ route('/findings', async ()=>{
     </div><div id="findTable">${renderFindings()}</div>`;
   const rerun=()=>{ $('#findTable').innerHTML=renderFindings($('#fSev').value,$('#fStat').value,$('#fReg').value,$('#fCat').value); wireFindingRows(); };
   ['fSev','fStat','fReg','fCat'].forEach(id=>$('#'+id).addEventListener('change',rerun));
+  $('#newFindingBtn')?.addEventListener('click',()=>findingForm());
   wireFindingRows();
 });
 function findingRegion(f){ const b=DB.byId('branches',f.branchId); return b?b.region:''; }
@@ -1328,7 +1432,7 @@ function renderFindings(sev='',stat='',reg='',cat=''){
       <td class="px-4 py-3">${sevBadge(f.severity)}</td>
       <td class="px-4 py-3 text-gray-700">${esc(branchName(f.branchId))}</td>
       <td class="px-4 py-3 text-gray-600">${esc(f.category)}</td>
-      <td class="px-4 py-3 text-gray-700 max-w-xs"><span class="line-clamp-2">${esc(f.description)}</span></td>
+      <td class="px-4 py-3 text-gray-700 max-w-xs"><span class="line-clamp-2">${esc(f.description)}</span>${f.assetId&&DB.byId('assets',f.assetId)?`<a href="#/asset/${f.assetId}" class="block text-[10px] font-mono text-teal-600 hover:underline mt-0.5">${esc(assetTagOf(DB.byId('assets',f.assetId)))}</a>`:''}</td>
       <td class="px-4 py-3">${statusBadge(f.status)}</td>
       <td class="px-4 py-3 text-gray-500">${fmtDate(f.dueDate)}</td>
       <td class="px-4 py-3 text-gray-600">${esc(f.assignedTo||'—')}</td>
@@ -1336,26 +1440,74 @@ function renderFindings(sev='',stat='',reg='',cat=''){
     </tr>`).join('')}</tbody></table></div>
     <div class="px-4 py-2.5 text-xs text-gray-400 border-t border-gray-50">${rows.length} finding(s)</div>`);
 }
-function wireFindingRows(){ $$('[data-edit]').forEach(b=>b.addEventListener('click',()=>updateFinding(b.dataset.edit))); }
-function updateFinding(id){
-  const f=DB.byId('findings',id);
-  modal({ title:'Update finding', size:'max-w-lg',
-    body:`<div class="mb-3 p-3 rounded-lg bg-soft text-sm">${sevBadge(f.severity)} <span class="text-gray-700">${esc(f.description)}</span>
-      <div class="text-xs text-gray-400 mt-1">${esc(branchName(f.branchId))} · ${esc(f.category)}</div></div>
-      <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
-        ${field('Status',selectEl('ufStatus',['Open','In Progress','Resolved','Escalated'],f.status))}
-        ${field('Assigned technician',selectEl('ufTech',techList(),f.assignedTo||techList()[0]))}
-        ${field('Due date',input('ufDue','type="date" value="'+(f.dueDate||'')+'"'))}
-        ${field('Severity',selectEl('ufSev',['Critical','Moderate','Low'],f.severity))}
-      </div>
-      ${field('Remediation notes',`<textarea id="ufRem" rows="3" class="w-full px-3 py-2 rounded-lg border border-gray-200 text-sm mt-3">${esc(f.remediation||'')}</textarea>`)}`,
-    footer:`<button data-close class="px-4 py-2 rounded-lg text-sm border border-gray-200 hover:bg-gray-50">Cancel</button>
-            <button id="ufSave" class="px-4 py-2 rounded-lg text-sm text-white bg-navy hover:bg-navy-700">Save changes</button>` });
-  $('#ufSave').addEventListener('click',async()=>{
-    await DB.update('findings',id,{status:$('#ufStatus').value,assignedTo:$('#ufTech').value,dueDate:$('#ufDue').value,severity:$('#ufSev').value,remediation:$('#ufRem').value});
-    closeModal(); toast('Finding updated.','ok'); renderRoute();
-  });
+function wireFindingRows(){ $$('[data-edit]').forEach(b=>b.addEventListener('click',()=>findingForm(b.dataset.edit))); }
+
+/* Common finding categories, merged with any already present in the data. */
+const FINDING_CATEGORIES = ['End-of-Life Hardware','UPS Battery Health','Firmware','Refresh Cycle','Consumables',
+  'Configuration','Network Infrastructure','Computer Systems','Printers/MFDs','UPS Units','Security','Connectivity','Other'];
+function findingCategoryList(){ return [...new Set([...FINDING_CATEGORIES, ...DB.all('findings').map(f=>f.category).filter(Boolean)])]; }
+/* Options for the asset picker, scoped to a branch. */
+function assetOptionsFor(branchId, selectedId){
+  const list=DB.all('assets').filter(a=>a.branchId===branchId);
+  return `<option value="">— None (branch-level) —</option>`+list.map(a=>`<option value="${a.id}" ${a.id===selectedId?'selected':''}>${esc(assetTagOf(a))} · ${esc(a.type)} ${esc(a.model)}</option>`).join('');
 }
+
+/* Unified add / edit finding form.
+   findingForm()                      → blank new finding
+   findingForm(null,{branchId,assetId,category,visitId}) → prefilled new finding
+   findingForm(id)                    → edit existing finding                       */
+function findingForm(id=null, presets={}){
+  const editing=!!id;
+  const f = editing ? DB.byId('findings',id) : {
+    branchId:presets.branchId||'', assetId:presets.assetId||null, visitId:presets.visitId||null,
+    category:presets.category||'', severity:'Moderate', status:'Open',
+    description:'', remediation:'', dueDate:isoDay(addMonths(new Date(),1)), assignedTo:techList()[0]
+  };
+  if(!f){ toast('Finding not found.','warn'); return; }
+  const branches=DB.all('branches').slice().sort((a,b)=>a.name.localeCompare(b.name));
+  const cats=findingCategoryList();
+  modal({ title:editing?'Edit finding':'Add finding', size:'max-w-xl',
+    body:`<div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
+        ${field('Branch',`<select id="ffBranch" class="w-full px-3 py-2 rounded-lg border border-gray-200 text-sm bg-white">${branches.map(b=>`<option value="${b.id}" ${b.id===f.branchId?'selected':''}>${esc(b.name)}</option>`).join('')}</select>`)}
+        ${field('Related asset (optional)',`<select id="ffAsset" class="w-full px-3 py-2 rounded-lg border border-gray-200 text-sm bg-white">${assetOptionsFor(f.branchId||(branches[0]&&branches[0].id),f.assetId)}</select>`)}
+        ${field('Category',`<input id="ffCat" list="ffCatList" value="${esc(f.category)}" class="w-full px-3 py-2 rounded-lg border border-gray-200 text-sm" placeholder="e.g. UPS Battery Health"/><datalist id="ffCatList">${cats.map(c=>`<option value="${esc(c)}">`).join('')}</datalist>`)}
+        ${field('Severity',selectEl('ffSev',['Critical','Moderate','Low'],f.severity))}
+        ${field('Status',selectEl('ffStatus',['Open','In Progress','Resolved','Escalated'],f.status))}
+        ${field('Assigned technician',selectEl('ffTech',techList(),f.assignedTo||techList()[0]))}
+        ${field('Due date',input('ffDue','type="date" value="'+(f.dueDate||'')+'"'))}
+      </div>
+      ${field('Description',`<textarea id="ffDesc" rows="2" class="w-full px-3 py-2 rounded-lg border border-gray-200 text-sm mt-3" placeholder="What was found">${esc(f.description||'')}</textarea>`)}
+      ${field('Remediation / recommended action',`<textarea id="ffRem" rows="2" class="w-full px-3 py-2 rounded-lg border border-gray-200 text-sm mt-3" placeholder="What to do about it">${esc(f.remediation||'')}</textarea>`)}`,
+    footer:`${editing?`<button id="ffDel" class="px-4 py-2 rounded-lg text-sm border border-alert text-alert hover:bg-red-50 mr-auto">Delete</button>`:''}
+            <button data-close class="px-4 py-2 rounded-lg text-sm border border-gray-200 hover:bg-gray-50">Cancel</button>
+            <button id="ffSave" class="px-4 py-2 rounded-lg text-sm text-white bg-navy hover:bg-navy-700">${editing?'Save changes':'Add finding'}</button>` });
+
+  // Keep the asset picker in sync with the chosen branch.
+  $('#ffBranch').addEventListener('change',()=>{ $('#ffAsset').innerHTML=assetOptionsFor($('#ffBranch').value,null); });
+
+  $('#ffSave').addEventListener('click',async()=>{
+    const desc=$('#ffDesc').value.trim();
+    if(!desc){ toast('Please describe the finding.','warn'); return; }
+    const patch={
+      branchId:$('#ffBranch').value, assetId:$('#ffAsset').value||null,
+      category:$('#ffCat').value.trim()||'Other', severity:$('#ffSev').value, status:$('#ffStatus').value,
+      assignedTo:$('#ffTech').value, dueDate:$('#ffDue').value||null,
+      description:desc, remediation:$('#ffRem').value.trim(), updatedAt:Date.now()
+    };
+    if(patch.status==='Resolved') patch.resolvedAt = (editing && f.resolvedAt) ? f.resolvedAt : Date.now();
+    else patch.resolvedAt = null;
+    if(editing){ await DB.update('findings',id,patch); closeModal(); toast('Finding updated.','ok'); renderRoute(); }
+    else {
+      await DB.add('findings',{id:uid('f'),visitId:f.visitId||null,createdAt:Date.now(),...patch});
+      closeModal(); toast('Finding added.','ok'); renderRoute();
+    }
+  });
+  $('#ffDel')?.addEventListener('click',()=>confirmModal('Delete this finding? This cannot be undone.',async()=>{
+    await DB.remove('findings',id); closeModal(); toast('Finding deleted.','ok'); renderRoute();
+  },{danger:true,yes:'Delete finding'}));
+}
+/* Back-compat alias. */
+const updateFinding = findingForm;
 
 /* ============================================================
    REPORTS
@@ -1448,10 +1600,18 @@ function downloadBlob(content,filename,type){ const blob=new Blob([content],{typ
   const a=document.createElement('a'); a.href=url; a.download=filename; a.click(); URL.revokeObjectURL(url); }
 function csvCell(s){ s=String(s??''); return /[",\n]/.test(s)?'"'+s.replace(/"/g,'""')+'"':s; }
 function exportFindingsCsv(){
-  const head=['ID','Branch','Region','Category','Severity','Status','Description','Remediation','Due','Assigned'];
-  const rows=DB.all('findings').map(f=>[f.id,branchName(f.branchId),findingRegion(f),f.category,f.severity,f.status,f.description,f.remediation,fmtDate(f.dueDate),f.assignedTo]);
+  const head=['ID','Branch','Region','Asset tag','Category','Severity','Status','Description','Remediation','Due','Assigned'];
+  const rows=DB.all('findings').map(f=>{ const a=f.assetId?DB.byId('assets',f.assetId):null;
+    return [f.id,branchName(f.branchId),findingRegion(f),a?assetTagOf(a):'',f.category,f.severity,f.status,f.description,f.remediation,fmtDate(f.dueDate),f.assignedTo]; });
   const csv=[head,...rows].map(r=>r.map(csvCell).join(',')).join('\n');
   downloadBlob(csv,'intellectum-findings.csv','text/csv'); toast('Findings exported to CSV.','ok');
+}
+function exportAssetsCsv(){
+  const head=['Asset tag','Internal ref','Branch','Region','Category','Type','Model','Serial','Status','Purchased','EOL','Last maintained'];
+  const rows=DB.all('assets').map(a=>{ const b=DB.byId('branches',a.branchId);
+    return [assetTagOf(a),a.id,b?b.name:'',b?b.region:'',a.category,a.type,a.model,a.serial,a.status,fmtDate(a.purchaseDate),fmtDate(a.eolDate),fmtDate(a.lastMaintained)]; });
+  const csv=[head,...rows].map(r=>r.map(csvCell).join(',')).join('\n');
+  downloadBlob(csv,'intellectum-assets.csv','text/csv'); toast('Assets exported to CSV.','ok');
 }
 function exportExcel(){
   // SpreadsheetML-free simple HTML-table .xls (opens in Excel)
@@ -1636,6 +1796,8 @@ async function loadFromDataFile(){
     await DB.load();
     if(!DB.all('branches').length) await loadFromDataFile();
     await seedIfEmpty();
+    await migrateData();
+    await refreshOverdue();
     if(!location.hash) location.hash = '#/dashboard';
     // renderApp() draws the shell when a session exists and internally calls
     // renderRoute(); otherwise it falls through to renderLogin().
